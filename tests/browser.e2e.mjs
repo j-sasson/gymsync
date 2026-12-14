@@ -76,7 +76,8 @@ async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgen
     assert.equal(body.subarray(0, 4).toString(), 'RIFF', 'clip is a WAV file');
     // The "gym" decides what is playing; position = where the song is right now (clip just ended).
     lastIdentifyAt = Date.now() - t0;
-    await r.fulfill({ json: gym(identifyCalls, lastIdentifyAt) });
+    const answer = gym(identifyCalls, lastIdentifyAt);
+    await r.fulfill(answer.httpStatus ? { status: answer.httpStatus, json: answer } : { json: answer });
   });
   await page.route('https://api.spotify.com/v1/**', async (r) => {
     const url = new URL(r.request().url());
@@ -132,7 +133,7 @@ async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgen
     log: [...document.querySelectorAll('#log li')].map((li) => li.textContent).reverse(),
   }));
   if (SHOTS) await page.screenshot({ path: join(SHOTS, `main-${mode}.png`) });
-  await page.click('#stopBtn');
+  if (await page.isVisible('#stopBtn')) await page.click('#stopBtn');
   if (SHOTS) {
     await page.click('#openSetup');
     await page.screenshot({ path: join(SHOTS, 'setup.png'), fullPage: false });
@@ -322,7 +323,7 @@ async function loginScenario({ loginResponse, expect }) {
   await browser.close();
   server.close();
   assert.deepEqual(errors, []);
-  assert.deepEqual(loginBody, { code: 'c0de', codeVerifier: 'the-verifier', redirectUri: base });
+  assert.deepEqual(loginBody, { code: 'c0de', codeVerifier: 'the-verifier', redirectUri: base, clientId: 'cid' }, 'invited: the owner’s app');
   assert.ok(!address.includes('code='), 'login code removed from the address');
   expect({ r4, stored });
 }
@@ -348,5 +349,100 @@ await loginScenario({
     assert.match(r4, /hasn’t approved this account/);
   },
 });
+
+console.log('\nScenario 8: a friend reaches the daily limit mid-workout');
+await scenario({
+  friend: true,
+  mode: 'interval',
+  gym: (call, elapsed) =>
+    call === 1
+      ? gymSong(call, elapsed)
+      : { httpStatus: 429, error: 'You’ve used today’s 300 listens. GymSync works again tomorrow.', code: 'daily_limit', scope: 'person' },
+  player: inSyncPlayer,
+  waitMs: 22_000,
+  check({ plays, ui, identifyCalls }) {
+    console.log(ui.log.join('\n'));
+    assert.equal(plays.length, 1);
+    assert.equal(identifyCalls, 2, 'stopped listening after the limit');
+    assert.ok(ui.log.some((l) => l.includes('Stopped: daily limit reached.')), 'logged the stop');
+    assert.match(ui.banner || '', /works again tomorrow/);
+  },
+});
+
+// ---------- someone who wasn't invited uses their own Spotify app ----------
+console.log('\nScenario 9: a stranger sets up their own Spotify app, logs in, and the login refreshes with it');
+{
+  const OWN = 'abcdef0123456789abcdef0123456789';
+  const server = await serve();
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  const browser = await chromium.launch({ ...(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {}) });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  let authorizeUrl = null;
+  let loginBody = null;
+  const refreshes = [];
+  await page.route('**/api/config', (r) => r.fulfill({ json: { spotifyClientId: 'ownerclient', passwordConfigured: true, ownApps: true, country: 'GB' } }));
+  await page.route('**/api/login', (r) => {
+    loginBody = r.request().postDataJSON();
+    return r.fulfill({ json: { access_token: 'AT', refresh_token: 'RT', expires_in: 3600, scope: 'user-read-playback-state user-modify-playback-state user-read-currently-playing', session: 'own-session', user: { id: 'sam', name: 'Sam' }, ownApp: true } });
+  });
+  await page.route('**/api/status', (r) =>
+    r.fulfill({ json: { ok: true, user: 'Sam', providers: ['acrcloud'], usage: { limits: true, perPerson: 300, total: 1000, youToday: 12 } } }));
+  await page.route('https://accounts.spotify.com/**', (r) => {
+    const url = r.request().url();
+    if (url.includes('/authorize')) {
+      authorizeUrl = new URL(url);
+      return r.fulfill({ contentType: 'text/html', body: '<p>Spotify login page</p>' });
+    }
+    refreshes.push(new URLSearchParams(r.request().postData()));
+    return r.fulfill({ json: { access_token: 'AT2', expires_in: 3600 } });
+  });
+  await page.route('https://api.spotify.com/v1/me', (r) => r.fulfill({ json: { id: 'sam', display_name: 'Sam' } }));
+
+  await page.goto(base);
+  await page.click('#openSetup');
+  assert.ok(await page.isVisible('#ownApp'), 'own-app section offered');
+  await page.click('#ownApp summary');
+  assert.equal(await page.locator('#ownRedirectUri').innerText(), base, 'shows the Redirect URI to paste');
+  await page.fill('#ownClientId', 'my-client-secret-by-mistake');
+  await page.click('#ownSave');
+  assert.match(await page.locator('#rOwn').innerText(), /doesn’t look like a Client ID/);
+  await page.fill('#ownClientId', ` ${OWN} `);
+  await page.click('#ownSave');
+  await page.waitForURL(/accounts\.spotify\.com/);
+  assert.equal(authorizeUrl.searchParams.get('client_id'), OWN, 'logs in with their own app');
+
+  await page.goto(`${base}?code=c0de&state=${authorizeUrl.searchParams.get('state')}`); // Spotify sends them back
+  await page.waitForTimeout(1500);
+  assert.equal(loginBody.clientId, OWN, 'server is told which app');
+  const r4 = await page.locator('#r4').innerText();
+  const rOwn = await page.locator('#rOwn').innerText();
+  console.log(r4);
+  console.log(rOwn);
+  assert.match(r4, /Connected as Sam/);
+  assert.match(r4, /Today: 12 of your 300 listens used/);
+  assert.match(rOwn, /Using your own Spotify app \(Client ID …6789\)/);
+
+  // An hour later the Spotify login is refreshed, with their app (not the owner's).
+  await page.evaluate(() => {
+    const t = JSON.parse(localStorage.getItem('gymsync.spotify'));
+    localStorage.setItem('gymsync.spotify', JSON.stringify({ ...t, expiresAt: 0 }));
+  });
+  await page.click('#closeSetup');
+  await page.click('#openSetup');
+  await page.waitForTimeout(1000);
+  assert.equal(refreshes.length, 1, 'refreshed once');
+  assert.equal(refreshes[0].get('client_id'), OWN);
+
+  await page.click('#ownClear');
+  const after = await page.evaluate(() => ({ settings: JSON.parse(localStorage.getItem('gymsync.settings')), tokens: localStorage.getItem('gymsync.spotify') }));
+  assert.equal(after.settings.ownClientId, '');
+  assert.equal(after.tokens, null, 'logged out of the own-app login');
+  await browser.close();
+  server.close();
+  assert.deepEqual(errors, []);
+}
 
 console.log('\nAll browser checks passed.');

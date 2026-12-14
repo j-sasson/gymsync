@@ -111,7 +111,7 @@ async function loadConfig() {
   } catch {
     /* shown in Setup (owner box) */
   }
-  spotify.setClientId(serverConfig.spotifyClientId);
+  applyClientId();
   spotify.setMarket(spotify.guessMarket({ serverCountry: serverConfig.country, languages: navigator.languages || [navigator.language] }));
 }
 
@@ -126,6 +126,11 @@ function authHeaders() {
 }
 function hasAccess() {
   return Boolean(settings.password || spotify.getSession());
+}
+
+// Log in with the person's own Spotify app when they set one, else with the owner's.
+function applyClientId() {
+  spotify.setClientId(settings.ownClientId || serverConfig.spotifyClientId);
 }
 
 async function identifyClip(clip, outerSignal) {
@@ -150,6 +155,7 @@ async function identifyClip(clip, outerSignal) {
   }
   const data = await res.json().catch(() => null);
   if (res.status === 401) throw new AppError(data?.error || 'No access to GymSync. Open Setup and connect Spotify.', 'auth');
+  if (res.status === 429) throw new AppError(data?.error || 'GymSync’s daily limit is reached. It works again tomorrow.', 'limit');
   if (!res.ok || !data) throw new AppError(data?.error || `GymSync server error (HTTP ${res.status}).`, data?.code === 'no_password_configured' ? 'auth' : 'server');
   return data;
 }
@@ -710,6 +716,11 @@ function handleError(e) {
       return 'hold';
     }
   }
+  if (e instanceof AppError && e.code === 'limit') {
+    stop('Stopped: daily limit reached.');
+    showBanner(e.message, { level: 'warn' });
+    return 'hold';
+  }
   if (e instanceof AppError && e.code === 'auth') {
     stop('Stopped: no access to GymSync.');
     showBanner(e.message, { actions: [{ label: 'Open Setup', onClick: openSetup }] });
@@ -792,7 +803,46 @@ function openSetup() {
   window.scrollTo(0, 0);
   $('pwInput').value = settings.password;
   $('redirectUri').textContent = spotify.redirectUri();
+  $('ownRedirectUri').textContent = spotify.redirectUri();
   renderSettings();
+  renderOwnApp();
+  refreshSpotifyStatus();
+}
+
+// "Use your own Spotify app": shown when the owner allows it (daily limits on), or when in use.
+function renderOwnApp() {
+  const using = Boolean(settings.ownClientId);
+  $('ownApp').hidden = !serverConfig.ownApps && !using;
+  if (using) $('ownApp').open = true;
+  $('ownClientId').value = settings.ownClientId;
+  $('ownClear').hidden = !using;
+  $('ownSave').textContent = using ? 'Save & connect Spotify again' : 'Use my app & connect Spotify';
+  if (using) result('rOwn', [['ok', `✓ Using your own Spotify app (Client ID …${settings.ownClientId.slice(-4)})`]]);
+}
+
+async function useOwnApp() {
+  const id = $('ownClientId').value.trim().replace(/\s+/g, '');
+  if (!/^[0-9a-f]{32}$/i.test(id)) {
+    result('rOwn', [['bad', '✗ That doesn’t look like a Client ID. It’s 32 letters and numbers, in your Spotify app’s Settings (not the Client secret).']]);
+    return;
+  }
+  settings = saveSettings({ ...settings, ownClientId: id });
+  applyClientId();
+  spotify.logout(); // a login belongs to one Spotify app
+  result('rOwn', [['', 'Opening Spotify…']]);
+  try {
+    await spotify.beginLogin();
+  } catch (e) {
+    result('rOwn', [['bad', `✗ ${e.message}`]]);
+  }
+}
+
+function stopUsingOwnApp() {
+  settings = saveSettings({ ...settings, ownClientId: '' });
+  applyClientId();
+  spotify.logout();
+  result('rOwn', [['', 'Back to the normal login. Tap Connect Spotify if you were invited.']]);
+  renderOwnApp();
   refreshSpotifyStatus();
 }
 
@@ -861,7 +911,15 @@ async function checkServer() {
   if (data.audd.configured) lines.push(['ok', '✓ AudD backup key found']);
   lines.push(data.spotifyClientId ? ['ok', '✓ Spotify Client ID found'] : ['bad', '✗ SPOTIFY_CLIENT_ID missing in Cloudflare']);
   if (!data.providers.length) lines.push(['bad', 'Song recognition will not work until the ACRCloud keys are added.']);
+  lines.push(usageLine(data.usage));
   result('r1', lines);
+}
+
+function usageLine(u) {
+  if (!u?.limits) return ['', 'Daily limits are off, so only people you invite can join. To let anyone join with their own Spotify app, add the database (README, section G).'];
+  if (u.error) return ['warn', `⚠ Daily limits are on, but the count can’t be read (${u.error}).`];
+  if ('everyoneToday' in u) return ['ok', `✓ Daily limits on: ${u.perPerson} listens per person, ${u.total} in total. Used today by everyone: ${u.everyoneToday}. (You’re never limited.)`];
+  return ['', `Today: ${u.youToday} of your ${u.perPerson} listens used.`];
 }
 
 // Step 2
@@ -940,16 +998,16 @@ async function testRecognition() {
 }
 
 // Can this phone use the GymSync server (song recognition)?
-async function accessLine() {
-  if (!hasAccess()) return ['bad', '✗ No access to GymSync yet. Tap Disconnect, then Connect Spotify again.'];
+async function accessLines() {
+  if (!hasAccess()) return [['bad', '✗ No access to GymSync yet. Tap Disconnect, then Connect Spotify again.']];
   try {
     const res = await fetch('/api/status', { method: 'POST', headers: authHeaders(), cache: 'no-store' });
     const data = await res.json().catch(() => null);
-    if (!res.ok) return ['bad', `✗ ${data?.error || `No access to GymSync (HTTP ${res.status}).`}`];
-    if (!data.providers?.length) return ['warn', '⚠ Access OK, but song recognition isn’t set up on the server yet (ACRCloud keys).'];
-    return ['ok', '✓ Access to GymSync’s song recognition'];
+    if (!res.ok) return [['bad', `✗ ${data?.error || `No access to GymSync (HTTP ${res.status}).`}`]];
+    if (!data.providers?.length) return [['warn', '⚠ Access OK, but song recognition isn’t set up on the server yet (ACRCloud keys).']];
+    return [['ok', '✓ Access to GymSync’s song recognition'], ...(data.usage?.limits ? [usageLine(data.usage)] : [])];
   } catch {
-    return ['warn', '⚠ Couldn’t reach the GymSync server to check access.'];
+    return [['warn', '⚠ Couldn’t reach the GymSync server to check access.']];
   }
 }
 
@@ -958,7 +1016,7 @@ async function refreshSpotifyStatus() {
   const loggedIn = spotify.isLoggedIn();
   $('spLogin').hidden = loggedIn;
   $('spLogout').hidden = !loggedIn;
-  if (!serverConfig.spotifyClientId) {
+  if (!serverConfig.spotifyClientId && !settings.ownClientId) {
     result('r4', [['warn', '⚠ The server has no SPOTIFY_CLIENT_ID yet (Cloudflare → Variables and Secrets).']]);
     return;
   }
@@ -971,7 +1029,7 @@ async function refreshSpotifyStatus() {
       missing.length
         ? ['bad', `✗ Spotify didn’t grant: ${missing.join(', ')}. Tap Disconnect, then Connect Spotify again.`]
         : ['ok', '✓ Permission to see and control your Spotify player'],
-      await accessLine(),
+      ...(await accessLines()),
       ['', `Song country for Spotify: ${spotify.getMarket()}`],
     ]);
   } catch (e) {
@@ -1079,6 +1137,17 @@ function bindUI() {
     result('r4', [['', 'Disconnected.']]);
     refreshSpotifyStatus();
   });
+  $('ownSave').addEventListener('click', useOwnApp);
+  $('ownClear').addEventListener('click', stopUsingOwnApp);
+  $('copyOwnRedirect').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(spotify.redirectUri());
+      $('copyOwnRedirect').textContent = 'Copied';
+      setTimeout(() => ($('copyOwnRedirect').textContent = 'Copy'), 1500);
+    } catch {
+      /* the address is visible on screen */
+    }
+  });
   $('copyRedirect').addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(spotify.redirectUri());
@@ -1117,8 +1186,8 @@ async function init() {
   const login = await spotify.handleRedirect();
   if (login.handled) {
     openSetup();
-    if (login.ok) log('Connected to Spotify.', 'ok');
-    else result('r4', [['bad', `✗ ${login.error}`]]);
+    if (login.ok) log(login.ownApp ? 'Connected to Spotify with your own Spotify app.' : 'Connected to Spotify.', 'ok');
+    else result(settings.ownClientId ? 'rOwn' : 'r4', [['bad', `✗ ${login.error}`]]);
     return;
   }
   if (!window.isSecureContext) {

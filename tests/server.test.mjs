@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { hmacSha1Base64, acrStringToSign, parseACR, parseAudD, parseTimecode, providerOrder, cleanHost } from '../lib/recognition.js';
-import { handleIdentify, handleStatus, handleConfig, handleLogin, signSession, verifySession } from '../lib/server.js';
+import { handleIdentify, handleStatus, handleConfig, handleLogin, signSession, verifySession, countListen, limitsOf } from '../lib/server.js';
+import { DatabaseSync } from 'node:sqlite';
 
 const ENV = {
   APP_PASSWORD: 'open-sesame',
@@ -191,7 +192,7 @@ test('status endpoint reports presence of keys, never values', async () => {
 
 test('config endpoint exposes only the public Spotify client ID', async () => {
   const body = await handleConfig(ENV).json();
-  assert.deepEqual(body, { spotifyClientId: 'client789', passwordConfigured: true, country: null });
+  assert.deepEqual(body, { spotifyClientId: 'client789', passwordConfigured: true, ownApps: false, country: null });
 });
 
 test('config endpoint passes on the visitor country Cloudflare detected', async () => {
@@ -279,4 +280,128 @@ test('login reports Spotify errors and bad requests', async () => {
   assert.match((await res.json()).error, /Invalid authorization code/);
   assert.equal((await handleLogin(loginRequest({ code: 'x' }), ENV, badCode)).status, 400);
   assert.equal((await handleLogin(loginRequest(LOGIN), { ...ENV, APP_PASSWORD: '' }, badCode)).status, 500);
+});
+
+// ---------- people's own Spotify apps + daily limits ----------
+
+// Stands in for Cloudflare D1 (same calls GymSync uses), backed by a real SQLite database.
+function fakeD1({ failing = false } = {}) {
+  const db = new DatabaseSync(':memory:');
+  return {
+    prepare(sql) {
+      if (failing) throw new Error('D1 is down');
+      const st = db.prepare(sql);
+      const bound = (args) => ({
+        bind: (...a) => bound(a),
+        first: async () => st.get(...args) ?? null,
+        run: async () => (st.run(...args), { success: true }),
+      });
+      return bound([]);
+    },
+  };
+}
+const OWN_ID = 'abcdef0123456789abcdef0123456789';
+
+test('limitsOf: defaults and Cloudflare overrides', () => {
+  assert.deepEqual(limitsOf({}), { perPerson: 300, total: 1000 });
+  assert.deepEqual(limitsOf({ DAILY_LIMIT_PER_PERSON: ' 50 ', DAILY_LIMIT_TOTAL: '400' }), { perPerson: 50, total: 400 });
+  assert.deepEqual(limitsOf({ DAILY_LIMIT_PER_PERSON: 'lots', DAILY_LIMIT_TOTAL: '0' }), { perPerson: 300, total: 1000 });
+});
+
+test('config says whether own Spotify apps are allowed', async () => {
+  assert.equal((await handleConfig({ ...ENV, DB: fakeD1() }).json()).ownApps, true);
+});
+
+test('own-app login: refused until daily limits are on, then uses the person’s Client ID', async () => {
+  const calls = [];
+  const fakeFetch = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    if (String(url).includes('/api/token')) return new Response(JSON.stringify({ access_token: 'AT', refresh_token: 'RT', expires_in: 3600 }));
+    return new Response(JSON.stringify({ id: 'sam', display_name: 'Sam' }));
+  };
+  const off = await handleLogin(loginRequest({ ...LOGIN, clientId: OWN_ID }), ENV, fakeFetch);
+  assert.equal(off.status, 403);
+  assert.equal((await off.json()).code, 'own_apps_off');
+  assert.equal(calls.length, 0, 'never contacted Spotify');
+
+  const bad = await handleLogin(loginRequest({ ...LOGIN, clientId: 'not-an-id' }), { ...ENV, DB: fakeD1() }, fakeFetch);
+  assert.equal((await bad.json()).code, 'bad_client_id');
+
+  const res = await handleLogin(loginRequest({ ...LOGIN, clientId: OWN_ID }), { ...ENV, DB: fakeD1() }, fakeFetch);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ownApp, true);
+  assert.equal(new URLSearchParams(calls[0].init.body).get('client_id'), OWN_ID);
+  assert.deepEqual(await verifySession(body.session, 'open-sesame'), { id: 'sam', name: 'Sam' });
+});
+
+test('login with the owner’s Client ID sent explicitly still counts as invited', async () => {
+  const fakeFetch = async (url) =>
+    String(url).includes('/api/token') ? new Response(JSON.stringify({ access_token: 'AT', refresh_token: 'RT' })) : new Response(JSON.stringify({ id: 'alex' }));
+  const res = await handleLogin(loginRequest({ ...LOGIN, clientId: 'client789' }), ENV, fakeFetch);
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).ownApp, false);
+});
+
+test('own-app login explains a Spotify refusal', async () => {
+  const fakeFetch = async (url) =>
+    String(url).includes('/api/token')
+      ? new Response(JSON.stringify({ access_token: 'AT', refresh_token: 'RT' }))
+      : new Response(JSON.stringify({ error: { status: 403, message: 'Active premium subscription required for the owner of the app.' } }), { status: 403 });
+  const res = await handleLogin(loginRequest({ ...LOGIN, clientId: OWN_ID }), { ...ENV, DB: fakeD1() }, fakeFetch);
+  const body = await res.json();
+  assert.equal(body.code, 'own_app_refused');
+  assert.match(body.error, /Active premium subscription required/);
+});
+
+test('daily limits: per person, in total, owner never counted, new day resets', async () => {
+  const env = { ...ENV, DB: fakeD1(), DAILY_LIMIT_PER_PERSON: '2', DAILY_LIMIT_TOTAL: '3' };
+  const day1 = Date.UTC(2026, 11, 14, 12);
+  const sam = { id: 'sam' };
+  const kim = { id: 'kim' };
+  assert.equal(await countListen(env, sam, day1), null);
+  assert.equal(await countListen(env, sam, day1), null);
+  const samOver = await countListen(env, sam, day1);
+  assert.equal(samOver.status, 429);
+  assert.equal((await samOver.json()).scope, 'person');
+  assert.equal(await countListen(env, kim, day1), null, '3rd listen in total is fine');
+  const allOver = await countListen(env, kim, day1);
+  assert.equal((await allOver.json()).scope, 'total');
+  for (let i = 0; i < 5; i++) assert.equal(await countListen(env, { owner: true }, day1), null, 'owner is never limited');
+  assert.equal(await countListen(env, sam, day1 + 86_400_000), null, 'next UTC day starts again');
+});
+
+test('daily limits: off without a database; refuses when the database fails', async () => {
+  for (let i = 0; i < 5; i++) assert.equal(await countListen({ ...ENV, DAILY_LIMIT_PER_PERSON: '1' }, { id: 'sam' }), null);
+  const res = await countListen({ ...ENV, DB: fakeD1({ failing: true }) }, { id: 'sam' });
+  assert.equal(res.status, 503);
+  assert.equal((await res.json()).code, 'limit_check_failed');
+});
+
+test('identify stops at the limit before calling ACRCloud', async () => {
+  const env = { ...ENV, DB: fakeD1(), DAILY_LIMIT_PER_PERSON: '1' };
+  const session = await signSession({ id: 'sam', name: 'Sam' }, 'open-sesame');
+  let upstream = 0;
+  const fakeFetch = async () => (upstream++, new Response(JSON.stringify({ status: { code: 1001, msg: 'No result' } })));
+  assert.equal((await handleIdentify(request(new Uint8Array(100), { 'x-gymsync-session': session }), env, fakeFetch)).status, 200);
+  const res = await handleIdentify(request(new Uint8Array(100), { 'x-gymsync-session': session }), env, fakeFetch);
+  assert.equal(res.status, 429);
+  assert.equal(upstream, 1, 'ACRCloud called only for the allowed listen');
+});
+
+test('status shows today’s usage: yours, or everyone’s for the owner', async () => {
+  const env = { ...ENV, DB: fakeD1() };
+  await countListen(env, { id: 'sam' });
+  await countListen(env, { id: 'sam' });
+  await countListen(env, { id: 'kim' });
+  const session = await signSession({ id: 'sam', name: 'Sam' }, 'open-sesame');
+  const mine = await (await handleStatus(new Request('https://x/api/status', { method: 'POST', headers: { 'x-gymsync-session': session } }), env)).json();
+  assert.deepEqual(mine.usage, { limits: true, perPerson: 300, total: 1000, youToday: 2 });
+  const owner = await (await handleStatus(new Request('https://x/api/status', { method: 'POST', headers: { 'x-gymsync-password': 'open-sesame' } }), env)).json();
+  assert.deepEqual(owner.usage, { limits: true, perPerson: 300, total: 1000, everyoneToday: 3 });
+  for (let i = 0; i < 400; i++) await countListen(env, { id: 'sam' });
+  const capped = await (await handleStatus(new Request('https://x/api/status', { method: 'POST', headers: { 'x-gymsync-session': session } }), env)).json();
+  assert.equal(capped.usage.youToday, 300, 'never shows more than the limit');
+  const noDb = await (await handleStatus(new Request('https://x/api/status', { method: 'POST', headers: { 'x-gymsync-password': 'open-sesame' } }), ENV)).json();
+  assert.deepEqual(noDb.usage, { limits: false });
 });

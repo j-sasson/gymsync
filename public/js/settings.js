@@ -12,6 +12,7 @@ export const DEFAULTS = {
   leadMs: 500, // head start to cover the delay before Spotify actually starts playing
   deviceId: '', // preferred Spotify device ('' = automatic)
   micId: '', // preferred microphone ('' = automatic, prefers the iPhone mic)
+  ownClientId: '', // Client ID of the person's own Spotify app ('' = the owner's app, for invited people)
 };
 
 const clamp = (v, lo, hi, d) => {
@@ -29,6 +30,7 @@ export function sanitize(s) {
   out.leadMs = clamp(out.leadMs, 0, 3000, DEFAULTS.leadMs);
   out.deviceId = String(out.deviceId || '');
   out.micId = String(out.micId || '');
+  out.ownClientId = String(out.ownClientId || '').trim();
   return out;
 }
 
