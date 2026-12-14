@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { hmacSha1Base64, acrStringToSign, parseACR, parseAudD, parseTimecode, providerOrder, cleanHost } from '../lib/recognition.js';
-import { handleIdentify, handleStatus, handleConfig } from '../lib/server.js';
+import { handleIdentify, handleStatus, handleConfig, handleLogin, signSession, verifySession } from '../lib/server.js';
 
 const ENV = {
   APP_PASSWORD: 'open-sesame',
@@ -199,4 +199,84 @@ test('config endpoint passes on the visitor country Cloudflare detected', async 
   Object.defineProperty(req, 'cf', { value: { country: 'CH' } });
   const body = await handleConfig(ENV, req).json();
   assert.equal(body.country, 'CH');
+});
+
+// ---------- Spotify-based logins (the friends version) ----------
+
+test('signed logins: valid, tampered, expired, other password', async () => {
+  const token = await signSession({ id: 'alex', name: 'Alex' }, 'open-sesame', 1_000);
+  assert.deepEqual(await verifySession(token, 'open-sesame', 2_000), { id: 'alex', name: 'Alex' });
+  const [payload, sig] = token.split('.');
+  const forged = Buffer.from(JSON.stringify({ u: 'mallory', n: 'M', e: 9e15 })).toString('base64url');
+  assert.equal(await verifySession(`${forged}.${sig}`, 'open-sesame', 2_000), null, 'payload changed');
+  assert.equal(await verifySession(`${payload}.${sig}x`, 'open-sesame', 2_000), null, 'signature changed');
+  assert.equal(await verifySession(token, 'open-sesame', 1_000 + 181 * 86_400_000), null, 'expired after 180 days');
+  assert.equal(await verifySession(token, 'new-password', 2_000), null, 'changing APP_PASSWORD logs everyone out');
+  assert.equal(await verifySession('', 'open-sesame'), null);
+});
+
+test('identify accepts a GymSync login instead of the password', async () => {
+  const session = await signSession({ id: 'alex', name: 'Alex' }, 'open-sesame');
+  const fakeFetch = async () => new Response(JSON.stringify({ status: { code: 1001, msg: 'No result' } }));
+  const ok = await handleIdentify(request(new Uint8Array(100), { 'x-gymsync-session': session }), ENV, fakeFetch);
+  assert.equal(ok.status, 200);
+  const stale = await signSession({ id: 'alex' }, 'old-password');
+  const res = await handleIdentify(request(new Uint8Array(100), { 'x-gymsync-session': stale }), ENV, fakeFetch);
+  assert.equal(res.status, 401);
+  assert.equal((await res.json()).code, 'session_expired');
+  const none = await handleIdentify(request(new Uint8Array(100)), ENV, fakeFetch);
+  assert.equal((await none.json()).code, 'login_needed');
+});
+
+test('status says who is logged in', async () => {
+  const session = await signSession({ id: 'alex', name: 'Alex' }, 'open-sesame');
+  const res = await handleStatus(new Request('https://x/api/status', { method: 'POST', headers: { 'x-gymsync-session': session } }), ENV);
+  assert.equal((await res.json()).user, 'Alex');
+});
+
+function loginRequest(body) {
+  return new Request('https://gymsync.pages.dev/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+}
+const LOGIN = { code: 'c0de', codeVerifier: 'v3rifier', redirectUri: 'https://gymsync.pages.dev/' };
+
+test('login swaps the code with this GymSync’s client ID and hands out a login', async () => {
+  const calls = [];
+  const fakeFetch = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    if (String(url).includes('/api/token')) return new Response(JSON.stringify({ access_token: 'AT', refresh_token: 'RT', expires_in: 3600, scope: 'user-read-playback-state' }));
+    return new Response(JSON.stringify({ id: 'alex', display_name: 'Alex' }));
+  };
+  const res = await handleLogin(loginRequest(LOGIN), ENV, fakeFetch);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.access_token, 'AT');
+  assert.equal(body.refresh_token, 'RT');
+  assert.deepEqual(body.user, { id: 'alex', name: 'Alex' });
+  assert.deepEqual(await verifySession(body.session, 'open-sesame'), { id: 'alex', name: 'Alex' });
+  const form = new URLSearchParams(calls[0].init.body);
+  assert.equal(form.get('client_id'), 'client789');
+  assert.equal(form.get('code_verifier'), 'v3rifier');
+  assert.equal(form.get('redirect_uri'), 'https://gymsync.pages.dev/');
+  assert.equal(calls[1].init.headers.Authorization, 'Bearer AT');
+});
+
+test('login refuses accounts the owner has not added in Spotify', async () => {
+  const fakeFetch = async (url) =>
+    String(url).includes('/api/token')
+      ? new Response(JSON.stringify({ access_token: 'AT', refresh_token: 'RT' }))
+      : new Response(JSON.stringify({ error: { status: 403, message: 'User not registered in the Developer Dashboard' } }), { status: 403 });
+  const res = await handleLogin(loginRequest(LOGIN), ENV, fakeFetch);
+  assert.equal(res.status, 403);
+  const body = await res.json();
+  assert.equal(body.code, 'not_registered');
+  assert.equal(body.session, undefined);
+});
+
+test('login reports Spotify errors and bad requests', async () => {
+  const badCode = async () => new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'Invalid authorization code' }), { status: 400 });
+  const res = await handleLogin(loginRequest(LOGIN), ENV, badCode);
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /Invalid authorization code/);
+  assert.equal((await handleLogin(loginRequest({ code: 'x' }), ENV, badCode)).status, 400);
+  assert.equal((await handleLogin(loginRequest(LOGIN), { ...ENV, APP_PASSWORD: '' }, badCode)).status, 500);
 });

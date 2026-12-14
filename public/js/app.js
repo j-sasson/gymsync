@@ -109,10 +109,23 @@ async function loadConfig() {
     const r = await fetch('/api/config', { cache: 'no-store' });
     if (r.ok) serverConfig = await r.json();
   } catch {
-    /* shown in Setup step 1 */
+    /* shown in Setup (owner box) */
   }
   spotify.setClientId(serverConfig.spotifyClientId);
   spotify.setMarket(spotify.guessMarket({ serverCountry: serverConfig.country, languages: navigator.languages || [navigator.language] }));
+}
+
+// What the GymSync server needs to let this phone in: the GymSync login from connecting
+// Spotify, and/or the owner's app password.
+function authHeaders() {
+  const h = {};
+  if (settings.password) h['x-gymsync-password'] = settings.password;
+  const session = spotify.getSession();
+  if (session) h['x-gymsync-session'] = session;
+  return h;
+}
+function hasAccess() {
+  return Boolean(settings.password || spotify.getSession());
 }
 
 async function identifyClip(clip, outerSignal) {
@@ -124,7 +137,7 @@ async function identifyClip(clip, outerSignal) {
   try {
     res = await fetch('/api/identify', {
       method: 'POST',
-      headers: { 'content-type': 'audio/wav', 'x-gymsync-password': settings.password, 'x-clip-ms': String(Math.round(clip.clipMs)) },
+      headers: { 'content-type': 'audio/wav', ...authHeaders(), 'x-clip-ms': String(Math.round(clip.clipMs)) },
       body: clip.wav,
       signal: ac.signal,
     });
@@ -136,7 +149,7 @@ async function identifyClip(clip, outerSignal) {
     outerSignal?.removeEventListener('abort', onOuterAbort);
   }
   const data = await res.json().catch(() => null);
-  if (res.status === 401) throw new AppError('Wrong app password. Open Setup and type it again.', 'auth');
+  if (res.status === 401) throw new AppError(data?.error || 'No access to GymSync. Open Setup and connect Spotify.', 'auth');
   if (!res.ok || !data) throw new AppError(data?.error || `GymSync server error (HTTP ${res.status}).`, data?.code === 'no_password_configured' ? 'auth' : 'server');
   return data;
 }
@@ -290,12 +303,12 @@ function start() {
     showBanner('Open GymSync from its https:// address, or the microphone won’t work.');
     return;
   }
-  if (!settings.password) {
-    showBanner('First, finish Setup (app password, Spotify).', { actions: [{ label: 'Open Setup', onClick: openSetup }], level: 'warn' });
+  if (!spotify.isLoggedIn()) {
+    showBanner('Connect Spotify first (Setup → step 1).', { actions: [{ label: 'Open Setup', onClick: openSetup }], level: 'warn' });
     return;
   }
-  if (!spotify.isLoggedIn()) {
-    showBanner('Connect Spotify first (Setup → step 4).', { actions: [{ label: 'Open Setup', onClick: openSetup }], level: 'warn' });
+  if (!hasAccess()) {
+    showBanner('Connect Spotify again to get access (Setup → step 1: Disconnect, then Connect).', { actions: [{ label: 'Open Setup', onClick: openSetup }], level: 'warn' });
     return;
   }
   // These two must start inside the tap: Safari only allows them from a user gesture.
@@ -698,7 +711,7 @@ function handleError(e) {
     }
   }
   if (e instanceof AppError && e.code === 'auth') {
-    stop('Stopped: app password problem.');
+    stop('Stopped: no access to GymSync.');
     showBanner(e.message, { actions: [{ label: 'Open Setup', onClick: openSetup }] });
     return 'hold';
   }
@@ -826,7 +839,7 @@ async function checkServer() {
   let res;
   let data = null;
   try {
-    res = await fetch('/api/status', { method: 'POST', headers: { 'x-gymsync-password': settings.password }, cache: 'no-store' });
+    res = await fetch('/api/status', { method: 'POST', headers: authHeaders(), cache: 'no-store' });
     data = await res.json().catch(() => null);
   } catch {
     result('r1', [['bad', '✗ Can’t reach the GymSync server. Are you on the Cloudflare (https://…pages.dev) address?']]);
@@ -836,7 +849,7 @@ async function checkServer() {
     result('r1', [['bad', `✗ ${data?.error || `Server error (HTTP ${res.status}). Are you on the Cloudflare address?`}`]]);
     return;
   }
-  const lines = [['ok', '✓ Server reachable, password correct']];
+  const lines = [['ok', settings.password ? '✓ Server reachable, password correct' : `✓ Server reachable, logged in as ${data.user}`]];
   const a = data.acrcloud;
   if (a.configured) {
     lines.push(['ok', '✓ ACRCloud keys found']);
@@ -899,7 +912,7 @@ async function testRecognition() {
   const btn = $('recTest');
   btn.disabled = true;
   try {
-    if (!settings.password) throw new AppError('Do step 1 first (app password).', 'auth');
+    if (!hasAccess()) throw new AppError('Do step 1 first (connect Spotify).', 'auth');
     result('r3', [['', `Listening for ${settings.clipSec} seconds…`]]);
     const clip = await recordClip({ seconds: settings.clipSec, micId: settings.micId });
     result('r3', [['', 'Identifying…']]);
@@ -926,7 +939,21 @@ async function testRecognition() {
   }
 }
 
-// Step 4
+// Can this phone use the GymSync server (song recognition)?
+async function accessLine() {
+  if (!hasAccess()) return ['bad', '✗ No access to GymSync yet. Tap Disconnect, then Connect Spotify again.'];
+  try {
+    const res = await fetch('/api/status', { method: 'POST', headers: authHeaders(), cache: 'no-store' });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) return ['bad', `✗ ${data?.error || `No access to GymSync (HTTP ${res.status}).`}`];
+    if (!data.providers?.length) return ['warn', '⚠ Access OK, but song recognition isn’t set up on the server yet (ACRCloud keys).'];
+    return ['ok', '✓ Access to GymSync’s song recognition'];
+  } catch {
+    return ['warn', '⚠ Couldn’t reach the GymSync server to check access.'];
+  }
+}
+
+// Step 1 (Spotify)
 async function refreshSpotifyStatus() {
   const loggedIn = spotify.isLoggedIn();
   $('spLogin').hidden = loggedIn;
@@ -944,6 +971,7 @@ async function refreshSpotifyStatus() {
       missing.length
         ? ['bad', `✗ Spotify didn’t grant: ${missing.join(', ')}. Tap Disconnect, then Connect Spotify again.`]
         : ['ok', '✓ Permission to see and control your Spotify player'],
+      await accessLine(),
       ['', `Song country for Spotify: ${spotify.getMarket()}`],
     ]);
   } catch (e) {
@@ -1095,7 +1123,7 @@ async function init() {
   }
   if (!window.isSecureContext) {
     showBanner('Open GymSync from its https:// address, or the microphone won’t work.');
-  } else if (!settings.password || !spotify.isLoggedIn()) {
+  } else if (!spotify.isLoggedIn() || !hasAccess()) {
     showBanner('First time here? Open Setup and follow the steps.', { level: 'info', tag: 'firstrun', actions: [{ label: 'Open Setup', onClick: () => { hideBanner('firstrun'); openSetup(); } }] });
   }
 }

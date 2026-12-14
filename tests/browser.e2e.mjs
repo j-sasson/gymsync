@@ -35,7 +35,7 @@ function serve() {
 const TRACK_A = { id: 'trackA', uri: 'spotify:track:trackA', name: 'Blinding Lights', duration_ms: 200_000, artists: [{ name: 'The Weeknd' }], album: { images: [] } };
 const TRACK_B = { id: 'trackB', uri: 'spotify:track:trackB', name: 'Levitating', duration_ms: 203_000, artists: [{ name: 'Dua Lipa' }], album: { images: [] }, external_ids: { isrc: 'GBAHT2000942' } };
 
-async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgent, refuseAfterListenMs = 0, nudgeAtMs = null, waitMs, check }) {
+async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgent, refuseAfterListenMs = 0, nudgeAtMs = null, friend = false, waitMs, check }) {
   const server = await serve();
   const base = `http://127.0.0.1:${server.address().port}/`;
   // PW_CHANNEL=chromium uses full Chromium: Playwright's default headless shell can stall the audio timers.
@@ -55,16 +55,23 @@ async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgen
   let deviceCalls = 0;
 
   await context.addInitScript(
-    ([m]) => {
-      localStorage.setItem('gymsync.settings', JSON.stringify({ password: 'pw', clipSec: 3, intervalSec: 10, mode: m, leadMs: 500 }));
-      localStorage.setItem('gymsync.spotify', JSON.stringify({ accessToken: 'a', refreshToken: 'r', expiresAt: Date.now() + 3_600_000 }));
+    ([m, f]) => {
+      // friend: no app password, only the GymSync login handed out when they connected Spotify
+      localStorage.setItem('gymsync.settings', JSON.stringify({ password: f ? '' : 'pw', clipSec: 3, intervalSec: 10, mode: m, leadMs: 500 }));
+      localStorage.setItem('gymsync.spotify', JSON.stringify({ accessToken: 'a', refreshToken: 'r', expiresAt: Date.now() + 3_600_000, ...(f ? { session: 'friend-session' } : {}) }));
     },
-    [mode],
+    [mode, friend],
   );
   await page.route('**/api/config', (r) => r.fulfill({ json: { spotifyClientId: 'cid', passwordConfigured: true } }));
   await page.route('**/api/identify', async (r) => {
     identifyCalls++;
-    assert.equal(r.request().headers()['x-gymsync-password'], 'pw');
+    const h = r.request().headers();
+    if (friend) {
+      assert.equal(h['x-gymsync-session'], 'friend-session', 'a friend sends their GymSync login');
+      assert.equal(h['x-gymsync-password'], undefined, 'a friend sends no password');
+    } else {
+      assert.equal(h['x-gymsync-password'], 'pw');
+    }
     const body = r.request().postDataBuffer();
     assert.equal(body.subarray(0, 4).toString(), 'RIFF', 'clip is a WAV file');
     // The "gym" decides what is playing; position = where the song is right now (clip just ended).
@@ -147,8 +154,9 @@ const inSyncPlayer = (plays, elapsed) => {
   return { is_playing: true, progress_ms: last.position_ms + (elapsed - last.at), item: { ...(last.uris[0].endsWith('A') ? TRACK_A : TRACK_B) } };
 };
 
-console.log('Scenario 1: no device at first, then in sync, then the gym changes song');
+console.log('Scenario 1 (a friend, no password): no device at first, then in sync, then the gym changes song');
 await scenario({
+  friend: true,
   mode: 'interval',
   gym: gymSong,
   player: inSyncPlayer,
@@ -275,6 +283,69 @@ await scenario({
     const expectedNudge = 60_000 + seeks[1].at + 500 + 250;
     assert.ok(Math.abs(seeks[1].position_ms - expectedNudge) < 400, `fine-tune jumped 0.25 s ahead (got ${seeks[1].position_ms}, expected ≈${expectedNudge})`);
     assert.ok(ui.log.some((l) => l.includes('Fine-tune is now +0.25 s')), 'fine-tune logged');
+  },
+});
+
+// ---------- a friend comes back from Spotify's login page ----------
+async function loginScenario({ loginResponse, expect }) {
+  const server = await serve();
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  const browser = await chromium.launch({ ...(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {}) });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await context.addInitScript(() => {
+    if (!sessionStorage.getItem('seeded')) {
+      sessionStorage.setItem('seeded', '1');
+      localStorage.setItem('gymsync.pkce', JSON.stringify({ verifier: 'the-verifier', state: 'st8' }));
+    }
+  });
+  let loginBody = null;
+  await page.route('**/api/config', (r) => r.fulfill({ json: { spotifyClientId: 'cid', passwordConfigured: true, country: 'GB' } }));
+  await page.route('**/api/login', (r) => {
+    loginBody = r.request().postDataJSON();
+    return r.fulfill(loginResponse);
+  });
+  await page.route('**/api/status', (r) => {
+    const h = r.request().headers();
+    return h['x-gymsync-session'] === 'friend-session'
+      ? r.fulfill({ json: { ok: true, user: 'Alex', providers: ['acrcloud'], acrcloud: { configured: true }, audd: {} } })
+      : r.fulfill({ status: 401, json: { error: 'Connect Spotify first (Setup → step 1).', code: 'login_needed' } });
+  });
+  await page.route('https://api.spotify.com/v1/me', (r) => r.fulfill({ json: { id: 'alex', display_name: 'Alex' } }));
+  await page.goto(`${base}?code=c0de&state=st8`);
+  await page.waitForTimeout(1500);
+  const r4 = await page.locator('#r4').innerText();
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('gymsync.spotify') || 'null'));
+  const address = page.url();
+  await browser.close();
+  server.close();
+  assert.deepEqual(errors, []);
+  assert.deepEqual(loginBody, { code: 'c0de', codeVerifier: 'the-verifier', redirectUri: base });
+  assert.ok(!address.includes('code='), 'login code removed from the address');
+  expect({ r4, stored });
+}
+
+console.log('\nScenario 6: a friend connects Spotify (no password anywhere)');
+await loginScenario({
+  loginResponse: { json: { access_token: 'AT', refresh_token: 'RT', expires_in: 3600, scope: 'user-read-playback-state user-modify-playback-state user-read-currently-playing', session: 'friend-session', user: { id: 'alex', name: 'Alex' } } },
+  expect({ r4, stored }) {
+    console.log(r4);
+    assert.equal(stored.session, 'friend-session', 'GymSync login kept on the phone');
+    assert.equal(stored.accessToken, 'AT');
+    assert.match(r4, /Connected as Alex/);
+    assert.match(r4, /Access to GymSync’s song recognition/);
+  },
+});
+
+console.log('\nScenario 7: someone the owner hasn’t added in Spotify');
+await loginScenario({
+  loginResponse: { status: 403, json: { error: 'Spotify hasn’t approved this account for this GymSync yet. Ask the owner to add your Spotify email in the Spotify dashboard (their app → User Management), then connect again.', code: 'not_registered' } },
+  expect({ r4, stored }) {
+    console.log(r4);
+    assert.equal(stored, null, 'nothing stored');
+    assert.match(r4, /hasn’t approved this account/);
   },
 });
 

@@ -29,11 +29,13 @@ ACRCloud wins because sync is the whole point. A one-second error is clearly aud
 
 * Free HTTPS address (`https://<name>.pages.dev`). The iPhone microphone only works over HTTPS.
 * Deploys automatically from GitHub, so every fix pushed to the branch goes live; you just reload the page.
-* Runs the small server function that holds your ACRCloud keys, so they never sit on the phone or in the page's code. The function is locked with a password only you know.
+* Runs the small server function that holds your ACRCloud keys, so they never sit on the phone or in the page's code. Only people who log in with a Spotify account you approved (or who know your app password) can use it.
 
 ### Spotify login: PKCE, development mode
 
-No client secret is needed. Only your own Spotify account is used. (Since February 2026 a development-mode app needs its owner to have Premium, which you have, and allows up to 5 users.)
+No client secret is needed. (Since February 2026 a development-mode app, now called the "Personal" tier, needs its owner to have Premium and allows up to 5 users.)
+
+The GymSync server finishes each Spotify login itself and then hands the phone a GymSync login, signed with `APP_PASSWORD`. Spotify only lets people log in to your Spotify app if you added them under **User Management**, so **that list is your guest list**: no one else can use your ACRCloud quota, even with the link. Changing `APP_PASSWORD` logs everyone out (they just tap Connect Spotify again).
 
 ---
 
@@ -122,7 +124,15 @@ You can do all of this in a browser. A computer is easier for steps A–D; your 
 1. Open `https://<project-name>.pages.dev` in **Safari**.
 2. Tap **aA** in the address bar → **Website Settings → Microphone → Allow**, so Safari stops asking every time.
 3. Optional: **Share → Add to Home Screen** for a one-tap icon.
-4. Tap **Setup** and work through steps 1–7 below.
+4. Tap **Setup**. Open **Owner only** at the bottom, type your `APP_PASSWORD`, tap **Save & check server**. Then work through steps 1–6 below.
+
+### F. Letting a friend use it (up to 5 people)
+
+1. [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) → your app → **User Management** → add their name and the **email of their Spotify account**. They need Spotify Premium.
+2. Send them the link (`https://<project-name>.pages.dev`).
+3. They open it in Safari → **Setup** → **Connect Spotify** → steps 2–6. No password, no accounts to create.
+
+To remove someone, delete them from User Management. If someone you didn't add tries, they see "Spotify hasn't approved this account for this GymSync yet". Everyone who uses it adds to your ACRCloud bill once the trial ends.
 
 ---
 
@@ -132,13 +142,13 @@ Each part has its own test button on the **Setup** screen. Go in order: each ste
 
 | Step | What it does | How to test | What you should see |
 |---|---|---|---|
-| **1. Server & password** | Checks the Cloudflare function and which keys it has (never their values) | Type your `APP_PASSWORD` → **Save & check server** | ✓ Server reachable, ✓ ACRCloud keys found, ✓ Spotify Client ID found. Any ✗ line names the missing variable. |
+| **Owner only** (bottom of Setup) | Checks the Cloudflare function and which keys it has (never their values) | Type your `APP_PASSWORD` → **Save & check server** | ✓ Server reachable, ✓ ACRCloud keys found, ✓ Spotify Client ID found. Any ✗ line names the missing variable. Friends skip this. |
+| **1. Connect Spotify** | Spotify login (finished by the GymSync server), token saved on the phone and refreshed automatically | **Connect Spotify** → Agree | ✓ Connected as *your name*, ✓ Access to GymSync's song recognition. "Invalid redirect URI" means the Spotify setting doesn't match the address shown in the Owner box exactly. |
 | **2. Microphone** | Records 3 s from the mic (no voice processing, which would hurt music recognition) | Play music nearby → **Test microphone** → allow the mic → press play on the recording | ✓ Microphone works (peak 20–90%), and you hear the clip. If you use AirPods, check that "Mic used" says iPhone. |
 | **3. Song recognition** | Records 9 s, sends it to ACRCloud, shows the song and position | Play a well-known song on a TV, laptop or speaker → **Identify a song** | ✓ Title and artist, plus "Right now it should be at about 1:23". Compare with the player's clock: it should match to about a second. |
-| **4. Spotify login** | PKCE login, token saved on the phone and refreshed automatically | **Connect Spotify** → Agree | ✓ Connected as *your name*. "Invalid redirect URI" means the Spotify setting doesn't match the address shown in step 4 exactly. |
-| **5. Device & playback** | Finds your Spotify device and plays a song | Open the Spotify app, play then pause any song, come back → **Find my devices** → **Play test song** | Your iPhone is listed. If you ran step 3 within the last 10 min, the same song starts **in sync** with the speaker. That's the core feature, done by hand. |
-| **6. Wake lock** | Keeps the screen on | **Test screen wake lock** | ✓ Wake lock works |
-| **7. Full run** | The automatic loop | Headphones on, music on a speaker, tap **Start**, put the phone down | Within about 12 s Spotify plays the same song in sync. On iPhone, Spotify plays the song through; when it ends, Spotify pauses for about 10 s while GymSync listens to the next song, then plays that one in sync. The screen stays on. |
+| **4. Device & playback** | Finds your Spotify device and plays a song | Open the Spotify app, play then pause any song, come back → **Find my devices** → **Play test song** | Your iPhone is listed. If you ran step 3 within the last 10 min, the same song starts **in sync** with the speaker. That's the core feature, done by hand. |
+| **5. Wake lock** | Keeps the screen on | **Test screen wake lock** | ✓ Wake lock works |
+| **6. Full run** | The automatic loop | Headphones on, music on a speaker, tap **Start**, put the phone down | Within about 12 s Spotify plays the same song in sync. On iPhone, Spotify plays the song through; when it ends, Spotify pauses for about 10 s while GymSync listens to the next song, then plays that one in sync. The screen stays on. |
 
 **Also test the "no device" message:** swipe Spotify away in the app switcher, then tap **Play test song**. You should get a clear message telling you to open Spotify. During a real run, GymSync catches up on its own when you come back to Safari.
 
@@ -174,13 +184,15 @@ Each part has its own test button on the **Setup** screen. Go in order: each ste
 | Message / symptom | Fix |
 |---|---|
 | "APP_PASSWORD is not set in Cloudflare yet" | Do section D, then **Retry deployment**. |
-| "Wrong app password" | Re-type it in Setup → 1 (it's case-sensitive). |
+| "Wrong app password" | Re-type it in Setup → Owner only (it's case-sensitive). |
+| "Spotify hasn't approved this account for this GymSync yet" | The owner adds that Spotify account's email under User Management (section F), then the person taps Connect Spotify again. |
+| "Your GymSync login has expired" | Setup → 1 → Disconnect, then Connect Spotify. Happens after 180 days or when `APP_PASSWORD` changes. |
 | "ACRCloud rejected the signature / Access Key" | Re-copy `ACR_ACCESS_SECRET` / `ACR_ACCESS_KEY`; check `ACR_HOST` is from the same project; redeploy. |
 | "Usage limit is reached" | ACRCloud trial or quota is over. Add billing, or add an `AUDD_API_TOKEN` as backup. |
 | "No song recognised" often | Move closer to a speaker; keep the mic uncovered. Talking near the phone hurts. |
-| Spotify "Invalid redirect URI" | The Redirect URI in your Spotify app must equal the one shown in Setup → 4, including the trailing `/`. |
+| Spotify "Invalid redirect URI" | The Redirect URI in your Spotify app must equal the one shown in Setup → Owner only, including the trailing `/`. |
 | "Spotify isn't ready on this iPhone" | Open Spotify, play any song for a second, come back to Safari. |
-| "Spotify says this needs Premium" | Log in (Setup → 4) with the Premium account that owns the developer app. |
+| "Spotify says this needs Premium" | Log in (Setup → 1) with a Premium account. |
 | Screen locks anyway | Turn off Low Power Mode, or set Settings → Display & Brightness → Auto-Lock → Never while training. |
 | Page looks old after an update | Pull down to reload. |
 
@@ -203,12 +215,13 @@ gymsync/
 │       ├── sync.js          song matching, timing maths, when to listen next
 │       └── settings.js      settings stored on the phone
 ├── functions/api/           ← Cloudflare Pages Functions (server side)
-│   ├── identify.js          POST /api/identify  (password-protected)
+│   ├── identify.js          POST /api/identify  (needs a GymSync login or the app password)
+│   ├── login.js             POST /api/login     (finishes the Spotify login, hands out a GymSync login)
 │   ├── status.js            POST /api/status    (setup check)
 │   └── config.js            GET  /api/config    (public Spotify Client ID)
 ├── lib/
 │   ├── recognition.js       ACRCloud request signing + parsing, AudD backup
-│   └── server.js            password check, request handling
+│   └── server.js            who may use it (password or signed login), request handling
 └── tests/                   npm test (unit), PW_CHANNEL=chromium node tests/browser.e2e.mjs (full loop in Chromium)
 ```
 

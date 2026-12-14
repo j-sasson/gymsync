@@ -127,9 +127,19 @@ function storeTokenResponse(data, previous) {
     refreshToken: data.refresh_token || previous?.refreshToken,
     expiresAt: Date.now() + (data.expires_in || 3600) * 1000,
     scope: data.scope || previous?.scope || '',
+    session: data.session || previous?.session || '', // GymSync login from /api/login
+    user: data.user || previous?.user || null,
   };
   saveTokens(t);
   return t;
+}
+
+// The GymSync login the server handed out when this phone connected Spotify ('' if none).
+export function getSession() {
+  return loadTokens()?.session || '';
+}
+export function getUser() {
+  return loadTokens()?.user || null;
 }
 
 // Call once on page load. Finishes the login when Spotify sends us back with ?code=...
@@ -151,18 +161,20 @@ export async function handleRedirect() {
   if (!pkce || pkce.state !== url.searchParams.get('state')) {
     return { handled: true, ok: false, error: 'Login could not be verified (it was started in a different tab or app). Please tap "Connect Spotify" again.' };
   }
+  // The GymSync server finishes the login (so it knows you came through this GymSync)
+  // and hands back the Spotify tokens plus a GymSync login.
   try {
-    const data = await tokenRequest({
-      grant_type: 'authorization_code',
-      code,
-      redirect_uri: redirectUri(),
-      client_id: clientId,
-      code_verifier: pkce.verifier,
+    const res = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code, codeVerifier: pkce.verifier, redirectUri: redirectUri() }),
     });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.access_token) return { handled: true, ok: false, error: data?.error || `Login failed (HTTP ${res.status}).` };
     storeTokenResponse(data, null);
     return { handled: true, ok: true };
-  } catch (e) {
-    return { handled: true, ok: false, error: e.message };
+  } catch {
+    return { handled: true, ok: false, error: 'Could not reach the GymSync server to finish the login.' };
   }
 }
 

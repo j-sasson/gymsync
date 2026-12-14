@@ -131,6 +131,8 @@ code { font: 14px ui-monospace, SFMono-Regular, Menlo, monospace; background: va
 .step { background: var(--card); border-radius: var(--radius); padding: 16px 16px 18px; margin-bottom: 14px; }
 .step h3 { margin: 0 0 6px; font-size: 18px; display: flex; align-items: center; gap: 10px; }
 .step p { margin: 0 0 12px; color: #c9d1db; font-size: 15px; }
+.step.owner summary { font-size: 16px; font-weight: 600; color: var(--muted); cursor: pointer; }
+.step.owner[open] summary { margin-bottom: 12px; }
 .num {
   width: 28px; height: 28px; border-radius: 50%; background: var(--card-2); color: var(--accent);
   display: inline-grid; place-items: center; font-size: 15px; flex: none;

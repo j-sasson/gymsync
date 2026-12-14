@@ -79,11 +79,11 @@
       <p class="hint">Go through these once, top to bottom. Each step has its own test button.</p>
 
       <article class="step">
-        <h3><span class="num">1</span>Server &amp; app password</h3>
-        <p>Type the <code>APP_PASSWORD</code> you saved in Cloudflare. It stays on this phone.</p>
-        <input type="password" id="pwInput" autocomplete="current-password" placeholder="App password" autocapitalize="off" spellcheck="false">
-        <button class="btn" id="pwSave" type="button">Save &amp; check server</button>
-        <div class="result" id="r1"></div>
+        <h3><span class="num">1</span>Connect Spotify</h3>
+        <p>Log in with your Spotify Premium account. It must be an account the person who runs this GymSync has added (they add your Spotify email in their Spotify dashboard).</p>
+        <button class="btn" id="spLogin" type="button">Connect Spotify</button>
+        <button class="btn secondary" id="spLogout" type="button" hidden>Disconnect Spotify</button>
+        <div class="result" id="r4"></div>
       </article>
 
       <article class="step">
@@ -106,16 +106,7 @@
       </article>
 
       <article class="step">
-        <h3><span class="num">4</span>Connect Spotify</h3>
-        <p>Your Spotify app's Redirect URI must be exactly:</p>
-        <div class="copy-row"><code id="redirectUri"></code><button class="link" id="copyRedirect" type="button">Copy</button></div>
-        <button class="btn" id="spLogin" type="button">Connect Spotify</button>
-        <button class="btn secondary" id="spLogout" type="button" hidden>Disconnect Spotify</button>
-        <div class="result" id="r4"></div>
-      </article>
-
-      <article class="step">
-        <h3><span class="num">5</span>Spotify device &amp; playback</h3>
+        <h3><span class="num">4</span>Spotify device &amp; playback</h3>
         <p>Open the Spotify app, play any song for a second, then come back to Safari.</p>
         <a class="btn secondary" href="spotify:" id="openSpotify">Open the Spotify app</a>
         <button class="btn" id="devFind" type="button">Find my devices</button>
@@ -127,13 +118,13 @@
       </article>
 
       <article class="step">
-        <h3><span class="num">6</span>Keep the screen awake</h3>
+        <h3><span class="num">5</span>Keep the screen awake</h3>
         <button class="btn" id="wakeTest" type="button">Test screen wake lock</button>
         <div class="result" id="r6"></div>
       </article>
 
       <article class="step">
-        <h3><span class="num">7</span>Settings</h3>
+        <h3><span class="num">6</span>Settings</h3>
         <label class="field">Listen again every <output id="intervalOut"></output>
           <input type="range" id="intervalIn" min="20" max="30" step="1">
         </label>
@@ -153,6 +144,18 @@
         </label>
         <div class="copy-row">Fine-tune from the ◀ ▶ buttons: <strong id="adjustSetting"></strong><button class="link" id="adjustReset" type="button">Reset</button></div>
       </article>
+
+      <details class="step owner">
+        <summary>Owner only: app password &amp; Spotify app</summary>
+        <p>Only for the person who runs this GymSync. Friends skip this.</p>
+        <p>Your <code>APP_PASSWORD</code> from Cloudflare lets this phone in without a Spotify login. It stays on this phone.</p>
+        <input type="password" id="pwInput" autocomplete="current-password" placeholder="App password" autocapitalize="off" spellcheck="false">
+        <button class="btn" id="pwSave" type="button">Save &amp; check server</button>
+        <div class="result" id="r1"></div>
+        <p>Your Spotify app’s Redirect URI must be exactly:</p>
+        <div class="copy-row"><code id="redirectUri"></code><button class="link" id="copyRedirect" type="button">Copy</button></div>
+        <p class="hint small">To let a friend in: Spotify dashboard → your app → User Management → add their name and Spotify email (up to 5 people). Then send them this page’s link.</p>
+      </details>
 
       <button class="big start" id="doneSetup" type="button">Done</button>
     </section>
