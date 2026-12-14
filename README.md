@@ -138,7 +138,7 @@ Each part has its own test button on the **Setup** screen. Go in order: each ste
 | **4. Spotify login** | PKCE login, token saved on the phone and refreshed automatically | **Connect Spotify** → Agree | ✓ Connected as *your name*. "Invalid redirect URI" means the Spotify setting doesn't match the address shown in step 4 exactly. |
 | **5. Device & playback** | Finds your Spotify device and plays a song | Open the Spotify app, play then pause any song, come back → **Find my devices** → **Play test song** | Your iPhone is listed. If you ran step 3 within the last 10 min, the same song starts **in sync** with the speaker. That's the core feature, done by hand. |
 | **6. Wake lock** | Keeps the screen on | **Test screen wake lock** | ✓ Wake lock works |
-| **7. Full run** | The automatic loop | Headphones on, music on a speaker, tap **Start**, put the phone down | Within about 12 s Spotify plays the same song in sync. Change the song on the speaker and GymSync switches within about 30 s. The screen stays on. |
+| **7. Full run** | The automatic loop | Headphones on, music on a speaker, tap **Start**, put the phone down | Within about 12 s Spotify plays the same song in sync. On iPhone, Spotify plays the song through; when it ends, Spotify pauses for about 10 s while GymSync listens to the next song, then plays that one in sync. The screen stays on. |
 
 **Also test the "no device" message:** swipe Spotify away in the app switcher, then tap **Play test song**. You should get a clear message telling you to open Spotify. During a real run, GymSync catches up on its own when you come back to Safari.
 
@@ -157,10 +157,11 @@ Each part has its own test button on the **Setup** screen. Go in order: each ste
 
 ## 6. What to expect (honest limits)
 
-* **Your iPhone may pause Spotify while the mic listens.** WebKit bug reports say Safari switches iOS into "record" mode while the mic is on, which pauses other apps' audio. GymSync handles this automatically:
-  * it releases the mic after every clip and immediately restarts Spotify **at the exact right spot**;
-  * the first time it notices, it switches to **listening only when a song should be ending**. You then hear about 10 s of silence at the start of each new song while it listens. If the gym skips a song midway, GymSync notices at the end of the song it expected.
-  * If your iPhone does *not* pause Spotify, GymSync keeps checking every 25 s as designed. Settings → *When to listen* lets you force either behaviour.
+* **On iPhone, Spotify pauses for about 10 s at each song change.** Safari can't use the microphone while another app plays audio: iOS stops Spotify, and a Spotify stopped that way refuses to restart from the background (confirmed on a real iPhone, December 2026). A website can't change this. So on iPhone GymSync:
+  * lets each song play through without listening;
+  * when the song should be ending, **pauses Spotify itself**, listens to the gym's next song, then starts it **at the exact right spot** (retrying for a few seconds if Spotify is slow to answer);
+  * only notices a song the gym skips midway when the song it expected ends.
+  * On Android or a computer it listens every 25 s instead, and switches to the iPhone way if it notices the mic pausing Spotify. Settings → *When to listen* lets you force either behaviour.
 * **AirPods:** while the mic is on, iOS can switch AirPods to call-quality audio. Setup step 2 lets you pick the iPhone mic (Automatic tries to).
 * **Gym remixes and DJ mixes** (sped-up "workout" versions, crossfades) may be recognised as the original, which won't line up. GymSync warns when the lengths differ and re-syncs if it drifts more than 2.5 s.
 * **Songs not on Spotify** are shown, and Spotify is left alone.
@@ -208,7 +209,7 @@ gymsync/
 ├── lib/
 │   ├── recognition.js       ACRCloud request signing + parsing, AudD backup
 │   └── server.js            password check, request handling
-└── tests/                   npm test (unit), node tests/browser.e2e.mjs (full loop in Chromium)
+└── tests/                   npm test (unit), PW_CHANNEL=chromium node tests/browser.e2e.mjs (full loop in Chromium)
 ```
 
 **The sync maths:** ACRCloud reports where the gym's song was when the clip *ended*. The phone notes that moment, and right before telling Spotify to play it computes:

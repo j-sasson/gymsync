@@ -10,11 +10,12 @@ const TOKEN_KEY = 'gymsync.spotify';
 const PKCE_KEY = 'gymsync.pkce';
 
 export class SpotifyError extends Error {
-  constructor(message, { status = 0, reason = '' } = {}) {
+  constructor(message, { status = 0, reason = '', detail = '' } = {}) {
     super(message);
     this.name = 'SpotifyError';
     this.status = status;
     this.reason = reason;
+    this.detail = detail; // Spotify's own error text
   }
 }
 
@@ -237,7 +238,7 @@ export async function api(method, path, { query, body } = {}, _attempt = 0) {
   }
   const reason = data?.error?.reason || '';
   const message = data?.error?.message || data?.error_description || `HTTP ${res.status}`;
-  throw new SpotifyError(friendlyError(res.status, reason, message, `${method} ${path}`), { status: res.status, reason });
+  throw new SpotifyError(friendlyError(res.status, reason, message, `${method} ${path}`), { status: res.status, reason, detail: message });
 }
 
 function friendlyError(status, reason, message, call) {

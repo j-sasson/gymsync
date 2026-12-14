@@ -1,5 +1,6 @@
 // End-to-end check of the sync loop in Chromium, with a fake microphone and
-// mocked recognition + Spotify APIs. Needs Playwright:  node tests/browser.e2e.mjs
+// mocked recognition + Spotify APIs. Needs Playwright:  PW_CHANNEL=chromium node tests/browser.e2e.mjs
+// (DEBUG=1 also prints the page's console.)
 // (Not part of `npm test`; it takes about a minute.)
 
 import http from 'node:http';
@@ -34,17 +35,20 @@ function serve() {
 const TRACK_A = { id: 'trackA', uri: 'spotify:track:trackA', name: 'Blinding Lights', duration_ms: 200_000, artists: [{ name: 'The Weeknd' }], album: { images: [] } };
 const TRACK_B = { id: 'trackB', uri: 'spotify:track:trackB', name: 'Levitating', duration_ms: 203_000, artists: [{ name: 'Dua Lipa' }], album: { images: [] }, external_ids: { isrc: 'GBAHT2000942' } };
 
-async function scenario({ mode, gym, player, devicesEmptyFirst = false, waitMs, check }) {
+async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgent, waitMs, check }) {
   const server = await serve();
   const base = `http://127.0.0.1:${server.address().port}/`;
-  const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: SHOTS ? 2 : 1 });
+  // PW_CHANNEL=chromium uses full Chromium: Playwright's default headless shell can stall the audio timers.
+  const browser = await chromium.launch({ ...(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {}), args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: SHOTS ? 2 : 1, ...(userAgent ? { userAgent } : {}) });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  if (process.env.DEBUG) page.on('console', (m) => console.log('  [page]', m.text()));
 
   const t0 = Date.now();
   const plays = [];
+  const pauses = [];
   let identifyCalls = 0;
   let deviceCalls = 0;
 
@@ -81,10 +85,16 @@ async function scenario({ mode, gym, player, devicesEmptyFirst = false, waitMs, 
       return r.fulfill({ json: { tracks: { items: [TRACK_B] } } });
     }
     if (p === '/me/player/play' && method === 'PUT') {
+      // Like Spotify: without a device_id it needs an active device, and there is none in these tests.
+      if (!url.searchParams.get('device_id')) return r.fulfill({ status: 404, json: { error: { status: 404, message: 'Player command failed: No active device found', reason: 'NO_ACTIVE_DEVICE' } } });
       plays.push({ at: Date.now() - t0, device: url.searchParams.get('device_id'), ...JSON.parse(r.request().postData()) });
       return r.fulfill({ status: 204, body: '' });
     }
-    if (p === '/me/player' && method === 'GET') return r.fulfill({ json: player(plays, Date.now() - t0) });
+    if (p === '/me/player/pause' && method === 'PUT') {
+      pauses.push({ at: Date.now() - t0 });
+      return r.fulfill({ status: 204, body: '' });
+    }
+    if (p === '/me/player' && method === 'GET') return r.fulfill({ json: player(plays, Date.now() - t0, pauses) });
     return r.fulfill({ status: 404, json: { error: { status: 404, message: 'unexpected ' + p } } });
   });
 
@@ -108,7 +118,7 @@ async function scenario({ mode, gym, player, devicesEmptyFirst = false, waitMs, 
   await browser.close();
   server.close();
   assert.deepEqual(errors, [], 'no page errors');
-  check({ plays, ui, identifyCalls });
+  check({ plays, pauses, ui, identifyCalls });
   return { plays, ui };
 }
 
@@ -132,7 +142,7 @@ await scenario({
   check({ plays, ui, identifyCalls }) {
     console.log(ui.log.join('\n'));
     console.log('plays:', plays);
-    assert.ok(ui.log.some((l) => l.includes('isn’t ready')), 'no-device problem was reported');
+    assert.ok(ui.log.some((l) => l.includes('on try 2')), 'retried when Spotify listed no device at first, instead of giving up');
     assert.ok(plays.length >= 2, 'played A (after the device appeared) and then B');
     const a = plays[0];
     assert.deepEqual(a.uris, ['spotify:track:trackA']);
@@ -164,6 +174,42 @@ await scenario({
     assert.ok(Math.abs(resume.position_ms - expected) < 400, `restarted at the gym's position (got ${resume.position_ms}, expected ≈${expected})`);
     const secs = Number((ui.extra.match(/(\d+) s/) || [])[1]);
     assert.ok(secs > 60, `switched to listening near the song end (next listen in ${ui.extra})`);
+  },
+});
+
+console.log('\nScenario 3: iPhone — Spotify plays each song through, GymSync pauses it only at the song change');
+// Song A ends at t = 15 s (position 185 s of 200 s at t = 0); song B starts then.
+const changingGym = (call, elapsed) =>
+  elapsed < 15_000
+    ? { ...gymSong(call, 0), positionAtClipEndMs: 185_000 + elapsed }
+    : { ...gymSong(call, 30_000), positionAtClipEndMs: elapsed - 15_000 };
+await scenario({
+  mode: 'auto',
+  userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1',
+  gym: changingGym,
+  player: (plays, elapsed, pauses) => {
+    const last = plays.at(-1);
+    if (!last) return null; // nothing playing yet
+    const paused = pauses.length && pauses.at(-1).at > last.at;
+    return { is_playing: !paused, progress_ms: last.position_ms + (elapsed - last.at), item: last.uris[0].endsWith('A') ? TRACK_A : TRACK_B, device: { id: 'iphone' } };
+  },
+  waitMs: 27_000,
+  check({ plays, pauses, ui, identifyCalls }) {
+    console.log(ui.log.join('\n'));
+    console.log('plays:', plays, 'pauses:', pauses, 'listens:', identifyCalls);
+    const a = plays[0];
+    assert.deepEqual(a.uris, ['spotify:track:trackA']);
+    const expectedA = 185_000 + a.at + 500;
+    assert.ok(Math.abs(a.position_ms - expectedA) < 400, `A starts in sync (got ${a.position_ms}, expected ≈${expectedA})`);
+    assert.equal(identifyCalls, 2, 'listened only twice: at Start and when A should end (no listening mid-song)');
+    assert.equal(pauses.length, 1, 'paused Spotify once, before listening at the song change');
+    assert.ok(pauses[0].at > 15_000 && pauses[0].at < 18_000, `paused right after A should end (at ${pauses[0].at} ms)`);
+    const b = plays.find((pl) => pl.uris[0] === 'spotify:track:trackB');
+    assert.ok(b && b.at > pauses[0].at, 'started B after listening');
+    const expectedB = b.at - 15_000 + 500;
+    assert.ok(Math.abs(b.position_ms - expectedB) < 400, `B starts in sync (got ${b.position_ms}, expected ≈${expectedB})`);
+    assert.ok(b.at - pauses[0].at < 6_000, `short gap at the song change (${b.at - pauses[0].at} ms with a 3 s clip)`);
+    assert.equal(ui.title, 'Levitating');
   },
 });
 

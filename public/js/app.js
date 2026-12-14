@@ -16,7 +16,15 @@ const NUDGE_MS = 250;
 const QUICK_RETRY_MS = 3000; // gap between listens while nothing is recognised yet
 const QUICK_RETRIES = 3;
 const NO_DEVICE_MSG =
-  'Spotify isn’t ready on this iPhone. Open the Spotify app, play any song for a second, then come back to Safari. GymSync catches up on its own.';
+  'Spotify on this iPhone didn’t respond. Open the Spotify app, play any song for a second, then come back to Safari. GymSync carries on by itself.';
+// Spotify sometimes needs a moment after the mic is released before it accepts a play command.
+const PLAY_RETRY_WAITS_MS = [700, 1500, 3000];
+// On iPhone, Safari stops Spotify whenever a web page uses the microphone, and a Spotify
+// stopped that way refuses to restart from the background. So on iPhone GymSync pauses
+// Spotify itself before each listen, restarts it in sync afterwards, and only listens
+// when a song should be ending: Spotify plays each song through without a break.
+const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let settings = loadSettings();
 let serverConfig = { spotifyClientId: null, passwordConfigured: false };
@@ -187,9 +195,13 @@ const engine = {
   trackCache: new Map(),
 };
 
+function pausesForListening() {
+  return IS_IOS || engine.micPausesSpotify;
+}
+
 function effectiveMode() {
   if (settings.mode !== 'auto') return settings.mode;
-  return engine.micPausesSpotify ? 'songend' : 'interval';
+  return pausesForListening() ? 'songend' : 'interval';
 }
 
 function songDuration(cur) {
@@ -293,6 +305,7 @@ function start() {
   renderButtons();
   renderNow();
   log(`Started (listening ${settings.clipSec} s, ${settings.mode === 'auto' ? 'automatic timing' : settings.mode === 'interval' ? `every ${settings.intervalSec} s` : 'when songs end'})`);
+  if (IS_IOS) log('iPhone: Spotify plays each song through. GymSync pauses it for a few seconds to listen when a song should be ending.');
   engine.ticker = setInterval(tick, 250);
   runCheck();
 }
@@ -323,10 +336,13 @@ async function runCheck() {
   const ac = new AbortController();
   engine.abort = ac;
   const cur = engine.current;
-  const expectPlaying = Boolean(cur?.playing);
+  const pausing = pausesForListening();
+  const expectPlaying = Boolean(cur?.playing) && !pausing;
   let hold = false;
 
   try {
+    if (pausing) await pauseSpotifyForListening();
+    if (!engine.running) return;
     setState('listen', 'Listening…', `0 / ${settings.clipSec} s`);
     const clip = await recordClip({
       seconds: settings.clipSec,
@@ -378,12 +394,21 @@ function scheduleNext(overrideMs) {
   if (overrideMs !== undefined) delay = overrideMs;
   else if (!cur && engine.misses > 0 && engine.misses <= QUICK_RETRIES) delay = QUICK_RETRY_MS;
   else {
-    delay = nextCheckDelay({
-      mode: effectiveMode(),
-      intervalMs: settings.intervalSec * 1000,
-      msSinceLastStart: now - engine.lastCheckStart,
-      songRemainingMs: cur ? msUntilSongEnd(cur.anchor, now, songDuration(cur)) : null,
-    });
+    const remaining = cur ? msUntilSongEnd(cur.anchor, now, songDuration(cur)) : null;
+    if (cur && remaining !== null && remaining <= 0 && (cur.pastEndChecks || 0) < QUICK_RETRIES) {
+      // The song should be over but the gym was still on it: the change is close, check again soon.
+      cur.pastEndChecks = (cur.pastEndChecks || 0) + 1;
+      delay = QUICK_RETRY_MS;
+    } else {
+      delay = nextCheckDelay({
+        mode: effectiveMode(),
+        intervalMs: settings.intervalSec * 1000,
+        msSinceLastStart: now - engine.lastCheckStart,
+        songRemainingMs: remaining,
+        // When listening means pausing Spotify, listen right after the song ends.
+        endPadMs: pausesForListening() ? 1000 : 4000,
+      });
+    }
   }
   engine.nextCheckAt = now + delay;
   engine.timer = setTimeout(runCheck, delay);
@@ -472,6 +497,25 @@ async function findTrackCached(rec) {
   return found;
 }
 
+// Pause Spotify ourselves before the mic opens (see IS_IOS), so iOS doesn't cut it off.
+// Problems are ignored: if Spotify isn't playing or can't be reached, there's nothing to pause.
+async function pauseSpotifyForListening() {
+  const cur = engine.current;
+  if (cur) cur.playing = false; // restarted in sync after the listen
+  try {
+    const before = await spotify.getPlayer();
+    if (!before.data?.is_playing) return;
+    setState('work', 'Pausing Spotify to listen…');
+    await spotify.pause({ deviceId: before.data.device?.id || engine.deviceId || undefined });
+    for (let i = 0; i < 4; i++) {
+      await sleep(300); // wait until Spotify has really stopped before the mic opens
+      if (!(await spotify.getPlayer()).data?.is_playing) return;
+    }
+  } catch (e) {
+    if (e?.reason === 'NOT_LOGGED_IN') throw e;
+  }
+}
+
 async function getDeviceId(fresh) {
   if (engine.deviceId && !fresh) return engine.deviceId;
   const device = spotify.chooseDevice(await spotify.getDevices(), settings.deviceId);
@@ -492,31 +536,41 @@ async function startPlayback(cur) {
     renderNow();
     return false;
   }
-  let deviceId = await getDeviceId(false);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const pos = target(); // computed right before sending, so identification time is included
+  const problems = [];
+  for (let attempt = 0; attempt <= PLAY_RETRY_WAITS_MS.length; attempt++) {
+    if (attempt > 0) {
+      await sleep(PLAY_RETRY_WAITS_MS[attempt - 1]);
+      if (!engine.running || engine.current !== cur) return false;
+    }
+    let deviceId = null;
+    try {
+      deviceId = await getDeviceId(attempt > 0);
+    } catch (e) {
+      if (!(e instanceof AppError && e.code === 'no_device')) throw e;
+      problems.push('no device listed');
+    }
+    const pos = target(); // computed right before sending, so identification time and retries are included
     if (pos === null) return false;
     try {
-      await spotify.play({ deviceId, uri: cur.track.uri, positionMs: pos });
+      // With no device listed, still try: Spotify then uses whichever device was last active.
+      await spotify.play({ deviceId: deviceId || undefined, uri: cur.track.uri, positionMs: pos });
       cur.playing = true;
       cur.tooLate = false;
+      if (!deviceId) engine.deviceName = 'Spotify';
       hideBanner('device');
-      log(`▶ Spotify: “${cur.track.name}” from ${fmtTime(pos)} (found by ${cur.method || 'search'})`, 'ok');
+      log(`▶ Spotify: “${cur.track.name}” from ${fmtTime(pos)} (found by ${cur.method || 'search'})${attempt ? `, on try ${attempt + 1}` : ''}`, 'ok');
       renderNow();
       setState('ok', 'In sync');
       return true;
     } catch (e) {
       const deviceGone = e instanceof spotify.SpotifyError && (e.reason === 'NO_ACTIVE_DEVICE' || e.status === 404);
-      if (deviceGone && attempt === 0) {
-        engine.deviceId = null;
-        deviceId = await getDeviceId(true);
-        continue;
-      }
-      if (deviceGone) throw new AppError(NO_DEVICE_MSG, 'no_device');
-      throw e;
+      if (!deviceGone) throw e;
+      problems.push(`play refused (${e.status}${e.detail ? `: ${e.detail}` : ''})`);
+      engine.deviceId = null;
     }
   }
-  return false;
+  log(`Spotify didn’t start after ${PLAY_RETRY_WAITS_MS.length + 1} tries: ${problems.join('; ')}.`, 'warn');
+  throw new AppError(NO_DEVICE_MSG, 'no_device');
 }
 
 // Called on every listen of an unchanged song: fix Spotify if it was paused, switched or drifted.
@@ -580,7 +634,7 @@ function handleError(e) {
     return 'hold';
   }
   if (e instanceof AppError && e.code === 'no_device') {
-    log('Spotify isn’t ready on this iPhone.', 'warn');
+    log('Spotify didn’t respond. Open the Spotify app once, then come back.', 'warn');
     showBanner(e.message, { level: 'warn', tag: 'device', actions: [{ label: 'Open Spotify', href: 'spotify:' }] });
     if (engine.current) engine.current.playing = false;
     return undefined; // keep listening; we retry as soon as Safari is back in front
