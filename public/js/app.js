@@ -18,7 +18,8 @@ const QUICK_RETRIES = 3;
 const NO_DEVICE_MSG =
   'Spotify on this iPhone didn’t respond. Open the Spotify app, play any song for a second, then come back to Safari. GymSync carries on by itself.';
 // Spotify sometimes needs a moment after the mic is released before it accepts a play command.
-const PLAY_RETRY_WAITS_MS = [700, 1500, 3000];
+// On iPhone Safari may hold on to the audio for a while after the mic closes, so keep trying ~18 s.
+const PLAY_RETRY_WAITS_MS = [700, 1500, 3000, 5000, 8000];
 // On iPhone, Safari stops Spotify whenever a web page uses the microphone, and a Spotify
 // stopped that way refuses to restart from the background. So on iPhone GymSync pauses
 // Spotify itself before each listen, restarts it in sync afterwards, and only listens
@@ -537,6 +538,8 @@ async function startPlayback(cur) {
     return false;
   }
   const problems = [];
+  const firstTryAt = performance.now();
+  const secsSinceFirst = () => ((performance.now() - firstTryAt) / 1000).toFixed(1);
   for (let attempt = 0; attempt <= PLAY_RETRY_WAITS_MS.length; attempt++) {
     if (attempt > 0) {
       await sleep(PLAY_RETRY_WAITS_MS[attempt - 1]);
@@ -547,7 +550,7 @@ async function startPlayback(cur) {
       deviceId = await getDeviceId(attempt > 0);
     } catch (e) {
       if (!(e instanceof AppError && e.code === 'no_device')) throw e;
-      problems.push('no device listed');
+      problems.push(`${secsSinceFirst()} s: no device listed`);
     }
     const pos = target(); // computed right before sending, so identification time and retries are included
     if (pos === null) return false;
@@ -558,18 +561,24 @@ async function startPlayback(cur) {
       cur.tooLate = false;
       if (!deviceId) engine.deviceName = 'Spotify';
       hideBanner('device');
-      log(`▶ Spotify: “${cur.track.name}” from ${fmtTime(pos)} (found by ${cur.method || 'search'})${attempt ? `, on try ${attempt + 1}` : ''}`, 'ok');
+      log(`▶ Spotify: “${cur.track.name}” from ${fmtTime(pos)} (found by ${cur.method || 'search'})${attempt ? `, on try ${attempt + 1} (${secsSinceFirst()} s after the first)` : ''}`, 'ok');
       renderNow();
       setState('ok', 'In sync');
       return true;
     } catch (e) {
       const deviceGone = e instanceof spotify.SpotifyError && (e.reason === 'NO_ACTIVE_DEVICE' || e.status === 404);
       if (!deviceGone) throw e;
-      problems.push(`play refused (${e.status}${e.detail ? `: ${e.detail}` : ''})`);
+      problems.push(`${secsSinceFirst()} s: play refused (${e.status}${e.detail ? ` ${e.detail}` : ''})`);
       engine.deviceId = null;
     }
   }
   log(`Spotify didn’t start after ${PLAY_RETRY_WAITS_MS.length + 1} tries: ${problems.join('; ')}.`, 'warn');
+  try {
+    const devices = await spotify.getDevices();
+    log(`Spotify’s devices now: ${devices.length ? devices.map((d) => `${d.name} (${d.type}${d.is_active ? ', active' : ''}${d.is_restricted ? ', restricted' : ''})`).join(', ') : 'none'}.`, 'warn');
+  } catch {
+    /* only for the log */
+  }
   throw new AppError(NO_DEVICE_MSG, 'no_device');
 }
 
@@ -677,7 +686,8 @@ document.addEventListener('visibilitychange', async () => {
       handleError(e);
     }
   }
-  if (!engine.busy) scheduleNext(1500);
+  // If Spotify is playing again, keep the normal timing: listening now would pause it again on iPhone.
+  if (!engine.busy) scheduleNext(engine.current?.playing ? undefined : 1500);
 });
 
 // ============================================================ nudge buttons

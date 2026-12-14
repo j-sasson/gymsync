@@ -35,7 +35,7 @@ function serve() {
 const TRACK_A = { id: 'trackA', uri: 'spotify:track:trackA', name: 'Blinding Lights', duration_ms: 200_000, artists: [{ name: 'The Weeknd' }], album: { images: [] } };
 const TRACK_B = { id: 'trackB', uri: 'spotify:track:trackB', name: 'Levitating', duration_ms: 203_000, artists: [{ name: 'Dua Lipa' }], album: { images: [] }, external_ids: { isrc: 'GBAHT2000942' } };
 
-async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgent, waitMs, check }) {
+async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgent, refuseAfterListenMs = 0, waitMs, check }) {
   const server = await serve();
   const base = `http://127.0.0.1:${server.address().port}/`;
   // PW_CHANNEL=chromium uses full Chromium: Playwright's default headless shell can stall the audio timers.
@@ -50,6 +50,7 @@ async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgen
   const plays = [];
   const pauses = [];
   let identifyCalls = 0;
+  let lastIdentifyAt = -Infinity;
   let deviceCalls = 0;
 
   await context.addInitScript(
@@ -66,7 +67,8 @@ async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgen
     const body = r.request().postDataBuffer();
     assert.equal(body.subarray(0, 4).toString(), 'RIFF', 'clip is a WAV file');
     // The "gym" decides what is playing; position = where the song is right now (clip just ended).
-    await r.fulfill({ json: gym(identifyCalls, Date.now() - t0) });
+    lastIdentifyAt = Date.now() - t0;
+    await r.fulfill({ json: gym(identifyCalls, lastIdentifyAt) });
   });
   await page.route('https://api.spotify.com/v1/**', async (r) => {
     const url = new URL(r.request().url());
@@ -87,6 +89,8 @@ async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgen
     if (p === '/me/player/play' && method === 'PUT') {
       // Like Spotify: without a device_id it needs an active device, and there is none in these tests.
       if (!url.searchParams.get('device_id')) return r.fulfill({ status: 404, json: { error: { status: 404, message: 'Player command failed: No active device found', reason: 'NO_ACTIVE_DEVICE' } } });
+      // Like an iPhone whose Safari still holds the audio for a while after the mic closed.
+      if (Date.now() - t0 - lastIdentifyAt < refuseAfterListenMs) return r.fulfill({ status: 404, json: { error: { status: 404, message: 'Device not found' } } });
       plays.push({ at: Date.now() - t0, device: url.searchParams.get('device_id'), ...JSON.parse(r.request().postData()) });
       return r.fulfill({ status: 204, body: '' });
     }
@@ -210,6 +214,24 @@ await scenario({
     assert.ok(Math.abs(b.position_ms - expectedB) < 400, `B starts in sync (got ${b.position_ms}, expected ≈${expectedB})`);
     assert.ok(b.at - pauses[0].at < 6_000, `short gap at the song change (${b.at - pauses[0].at} ms with a 3 s clip)`);
     assert.equal(ui.title, 'Levitating');
+  },
+});
+
+console.log('\nScenario 4: iPhone whose Spotify refuses to play for 6 s after each listen');
+await scenario({
+  mode: 'auto',
+  userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1',
+  gym: (call, elapsed) => ({ ...gymSong(call, 0), positionAtClipEndMs: 60_000 + elapsed }),
+  player: () => null,
+  refuseAfterListenMs: 6_000,
+  waitMs: 20_000,
+  check({ plays, ui }) {
+    console.log(ui.log.join('\n'));
+    assert.equal(plays.length, 1, 'Spotify started once it accepted');
+    const a = plays[0];
+    const expectedA = 60_000 + a.at + 500;
+    assert.ok(Math.abs(a.position_ms - expectedA) < 400, `still in sync after waiting (got ${a.position_ms}, expected ≈${expectedA})`);
+    assert.ok(ui.log.some((l) => /on try 5 \(\d+\.\d s after the first\)/.test(l)), 'kept trying and logged when Spotify accepted');
   },
 });
 
