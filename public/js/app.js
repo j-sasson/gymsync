@@ -564,6 +564,7 @@ async function startPlayback(cur) {
       log(`▶ Spotify: “${cur.track.name}” from ${fmtTime(pos)} (found by ${cur.method || 'search'})${attempt ? `, on try ${attempt + 1} (${secsSinceFirst()} s after the first)` : ''}`, 'ok');
       renderNow();
       setState('ok', 'In sync');
+      await fixStartPosition(cur, deviceId, target);
       return true;
     } catch (e) {
       const deviceGone = e instanceof spotify.SpotifyError && (e.reason === 'NO_ACTIVE_DEVICE' || e.status === 404);
@@ -580,6 +581,36 @@ async function startPlayback(cur) {
     /* only for the log */
   }
   throw new AppError(NO_DEVICE_MSG, 'no_device');
+}
+
+// Spotify sometimes ignores the start position when it has to wake up first, and plays the
+// song from 0:00. Check where it really is shortly after starting, and move it if needed.
+async function fixStartPosition(cur, deviceId, target) {
+  for (let check = 0; check < 3; check++) {
+    await sleep(check === 0 ? 1200 : 1000);
+    if (!engine.running || engine.current !== cur || !cur.playing) return;
+    let state;
+    try {
+      state = await spotify.getPlayer();
+    } catch {
+      return; // only a check
+    }
+    const d = state.data;
+    if (!d?.is_playing || !d.item || !isOurTrack(d.item, cur.track)) continue; // not started yet
+    const now = performance.now();
+    const spotifyPos = d.progress_ms + (now - state.receivedAt);
+    const expected = gymPositionAt(cur.anchor, now) + settings.syncAdjustMs;
+    if (Math.abs(spotifyPos - expected) < 1000) return; // in sync
+    const pos = target();
+    if (pos === null) return;
+    try {
+      await spotify.seek({ deviceId: deviceId || undefined, positionMs: pos });
+      log(`Spotify started at ${fmtTime(spotifyPos)} instead of ${fmtTime(expected)}. Moved it to the right spot.`, 'warn');
+    } catch (e) {
+      log(`Spotify started at ${fmtTime(spotifyPos)} instead of ${fmtTime(expected)}, and refused to move (${e.detail || e.message}).`, 'warn');
+      return;
+    }
+  }
 }
 
 // Called on every listen of an unchanged song: fix Spotify if it was paused, switched or drifted.
@@ -994,6 +1025,17 @@ function bindUI() {
       setTimeout(() => ($('copyRedirect').textContent = 'Copy'), 1500);
     } catch {
       /* the address is visible on screen */
+    }
+  });
+  $('copyLog').addEventListener('click', async () => {
+    const lines = [...document.querySelectorAll('#log li')].reverse().map((li) => li.textContent);
+    const text = [`GymSync activity (${navigator.userAgent})`, ...lines].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      $('copyLog').textContent = 'Copied';
+      setTimeout(() => ($('copyLog').textContent = 'Copy'), 1500);
+    } catch {
+      $('copyLog').textContent = 'Copy failed';
     }
   });
   $('devFind').addEventListener('click', findDevices);

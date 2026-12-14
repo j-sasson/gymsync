@@ -49,6 +49,7 @@ async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgen
   const t0 = Date.now();
   const plays = [];
   const pauses = [];
+  const seeks = [];
   let identifyCalls = 0;
   let lastIdentifyAt = -Infinity;
   let deviceCalls = 0;
@@ -94,11 +95,15 @@ async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgen
       plays.push({ at: Date.now() - t0, device: url.searchParams.get('device_id'), ...JSON.parse(r.request().postData()) });
       return r.fulfill({ status: 204, body: '' });
     }
+    if (p === '/me/player/seek' && method === 'PUT') {
+      seeks.push({ at: Date.now() - t0, position_ms: Number(url.searchParams.get('position_ms')) });
+      return r.fulfill({ status: 204, body: '' });
+    }
     if (p === '/me/player/pause' && method === 'PUT') {
       pauses.push({ at: Date.now() - t0 });
       return r.fulfill({ status: 204, body: '' });
     }
-    if (p === '/me/player' && method === 'GET') return r.fulfill({ json: player(plays, Date.now() - t0, pauses) });
+    if (p === '/me/player' && method === 'GET') return r.fulfill({ json: player(plays, Date.now() - t0, pauses, seeks) });
     return r.fulfill({ status: 404, json: { error: { status: 404, message: 'unexpected ' + p } } });
   });
 
@@ -122,7 +127,7 @@ async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgen
   await browser.close();
   server.close();
   assert.deepEqual(errors, [], 'no page errors');
-  check({ plays, pauses, ui, identifyCalls });
+  check({ plays, pauses, seeks, ui, identifyCalls });
   return { plays, ui };
 }
 
@@ -232,6 +237,29 @@ await scenario({
     const expectedA = 60_000 + a.at + 500;
     assert.ok(Math.abs(a.position_ms - expectedA) < 400, `still in sync after waiting (got ${a.position_ms}, expected ≈${expectedA})`);
     assert.ok(ui.log.some((l) => /on try 5 \(\d+\.\d s after the first\)/.test(l)), 'kept trying and logged when Spotify accepted');
+  },
+});
+
+console.log('\nScenario 5: Spotify ignores the start position and plays from 0:00');
+await scenario({
+  mode: 'auto',
+  userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1',
+  gym: (call, elapsed) => ({ ...gymSong(call, 0), positionAtClipEndMs: 60_000 + elapsed }),
+  player: (plays, elapsed, pauses, seeks) => {
+    const last = plays.at(-1);
+    if (!last) return null;
+    const seek = seeks.at(-1);
+    const progress = seek && seek.at > last.at ? seek.position_ms + (elapsed - seek.at) : elapsed - last.at; // started at 0:00
+    return { is_playing: true, progress_ms: progress, item: TRACK_A, device: { id: 'iphone' } };
+  },
+  waitMs: 12_000,
+  check({ plays, seeks, ui }) {
+    console.log(ui.log.join('\n'));
+    assert.equal(plays.length, 1);
+    assert.equal(seeks.length, 1, 'moved Spotify once');
+    const expected = 60_000 + seeks[0].at + 500;
+    assert.ok(Math.abs(seeks[0].position_ms - expected) < 400, `moved to the gym's position (got ${seeks[0].position_ms}, expected ≈${expected})`);
+    assert.ok(ui.log.some((l) => l.includes('Moved it to the right spot')), 'reported the fix');
   },
 });
 
