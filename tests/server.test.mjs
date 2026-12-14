@@ -191,5 +191,12 @@ test('status endpoint reports presence of keys, never values', async () => {
 
 test('config endpoint exposes only the public Spotify client ID', async () => {
   const body = await handleConfig(ENV).json();
-  assert.deepEqual(body, { spotifyClientId: 'client789', passwordConfigured: true });
+  assert.deepEqual(body, { spotifyClientId: 'client789', passwordConfigured: true, country: null });
+});
+
+test('config endpoint passes on the visitor country Cloudflare detected', async () => {
+  const req = new Request('https://x/api/config');
+  Object.defineProperty(req, 'cf', { value: { country: 'CH' } });
+  const body = await handleConfig(ENV, req).json();
+  assert.equal(body.country, 'CH');
 });

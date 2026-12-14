@@ -23,6 +23,29 @@ export function setClientId(id) {
   clientId = id || null;
 }
 
+// The country Spotify uses to pick playable versions of songs (`market`).
+// Personal-tier apps don't get the account's country from Spotify, so market=from_token
+// can't work for them (the likely cause of an "Insufficient client scope" error seen
+// on 2026-12-14). So we pass the country ourselves.
+let market = 'US';
+export function setMarket(code) {
+  market = code || 'US';
+}
+export function getMarket() {
+  return market;
+}
+const COUNTRY = /^[A-Z]{2}$/;
+const NOT_COUNTRIES = new Set(['XX', 'T1', 'EU', 'AP']); // Cloudflare's "unknown", Tor, and region codes
+export function guessMarket({ serverCountry, languages = [] } = {}) {
+  const fromServer = String(serverCountry || '').toUpperCase();
+  if (COUNTRY.test(fromServer) && !NOT_COUNTRIES.has(fromServer)) return fromServer;
+  for (const lang of languages) {
+    const region = String(lang || '').split('-').slice(1).find((part) => COUNTRY.test(part.toUpperCase()) && part.length === 2);
+    if (region) return region.toUpperCase();
+  }
+  return 'US';
+}
+
 // Spotify must have this exact address registered under "Redirect URIs".
 export function redirectUri() {
   return `${location.origin}/`;
@@ -42,6 +65,12 @@ function saveTokens(t) {
 }
 export function isLoggedIn() {
   return Boolean(loadTokens()?.refreshToken);
+}
+// Permissions GymSync asked for that Spotify didn't grant (empty when all is well).
+export function missingScopes() {
+  const granted = String(loadTokens()?.scope || '').split(/\s+/).filter(Boolean);
+  if (!granted.length) return [];
+  return SCOPES.filter((s) => !granted.includes(s));
 }
 export function logout() {
   localStorage.removeItem(TOKEN_KEY);
@@ -208,10 +237,10 @@ export async function api(method, path, { query, body } = {}, _attempt = 0) {
   }
   const reason = data?.error?.reason || '';
   const message = data?.error?.message || data?.error_description || `HTTP ${res.status}`;
-  throw new SpotifyError(friendlyError(res.status, reason, message), { status: res.status, reason });
+  throw new SpotifyError(friendlyError(res.status, reason, message, `${method} ${path}`), { status: res.status, reason });
 }
 
-function friendlyError(status, reason, message) {
+function friendlyError(status, reason, message, call) {
   if (reason === 'NO_ACTIVE_DEVICE' || (status === 404 && /device/i.test(message))) {
     return 'Spotify has no active device. Open the Spotify app on your iPhone, play any song for a second, then come back to Safari.';
   }
@@ -219,7 +248,7 @@ function friendlyError(status, reason, message) {
   if (status === 403 && /registered|developer|allowlist|user may not/i.test(message)) {
     return 'Spotify blocked this account for the app. In the Spotify developer dashboard → your app → User Management, add your Spotify email.';
   }
-  if (status === 403) return `Spotify refused the command (${message}).`;
+  if (status === 403) return `Spotify refused the command (${message}; ${call}).`;
   if (status === 429) return 'Spotify says too many requests. GymSync will slow down and retry.';
   return `Spotify error: ${message}`;
 }
@@ -236,17 +265,17 @@ export async function getDevices() {
 
 // Returns { data, receivedAt }; data is null when nothing is playing anywhere.
 export async function getPlayer() {
-  const r = await api('GET', '/me/player', { query: { market: 'from_token' } });
+  const r = await api('GET', '/me/player', { query: { market } });
   return { data: r.status === 204 ? null : r.data, receivedAt: r.receivedAt };
 }
 
 export async function getTrack(id) {
-  return (await api('GET', `/tracks/${encodeURIComponent(id)}`, { query: { market: 'from_token' } })).data;
+  return (await api('GET', `/tracks/${encodeURIComponent(id)}`, { query: { market } })).data;
 }
 
 export async function searchTracks(q, limit = 10) {
   // Development-mode apps get at most 10 results per search (since Feb 2026).
-  const r = await api('GET', '/search', { query: { q, type: 'track', limit: Math.min(10, limit), market: 'from_token' } });
+  const r = await api('GET', '/search', { query: { q, type: 'track', limit: Math.min(10, limit), market } });
   return r.data?.tracks?.items || [];
 }
 

@@ -103,6 +103,7 @@ async function loadConfig() {
     /* shown in Setup step 1 */
   }
   spotify.setClientId(serverConfig.spotifyClientId);
+  spotify.setMarket(spotify.guessMarket({ serverCountry: serverConfig.country, languages: navigator.languages || [navigator.language] }));
 }
 
 async function identifyClip(clip, outerSignal) {
@@ -809,7 +810,14 @@ async function refreshSpotifyStatus() {
   if (!loggedIn) return;
   try {
     const me = await spotify.getMe();
-    result('r4', [['ok', `✓ Connected as ${me?.display_name || me?.id || 'you'}`]]);
+    const missing = spotify.missingScopes();
+    result('r4', [
+      ['ok', `✓ Connected as ${me?.display_name || me?.id || 'you'}`],
+      missing.length
+        ? ['bad', `✗ Spotify didn’t grant: ${missing.join(', ')}. Tap Disconnect, then Connect Spotify again.`]
+        : ['ok', '✓ Permission to see and control your Spotify player'],
+      ['', `Song country for Spotify: ${spotify.getMarket()}`],
+    ]);
   } catch (e) {
     result('r4', [['bad', `✗ ${e.message}`]]);
     $('spLogin').hidden = spotify.isLoggedIn();

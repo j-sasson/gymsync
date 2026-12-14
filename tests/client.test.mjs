@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { coreTitle, norm, sameSong, pickBest, searchQueries, gymPositionAt, playTarget, msUntilSongEnd, nextCheckDelay, fmtTime, fmtSigned } from '../public/js/sync.js';
 import { downsample, encodeWav, normalize, peakOf } from '../public/js/wav.js';
 import { sanitize, DEFAULTS } from '../public/js/settings.js';
-import { chooseDevice } from '../public/js/spotify.js';
+import { chooseDevice, guessMarket } from '../public/js/spotify.js';
 
 test('norm keeps non-Latin letters and drops punctuation/accents', () => {
   assert.equal(norm('Beyoncé – Halo!'), 'beyonce halo');
@@ -129,4 +129,13 @@ test('chooseDevice: saved > active > phone > first', () => {
   assert.equal(chooseDevice(devs.filter((d) => d.id !== 'mac'), '').id, 'phone');
   assert.equal(chooseDevice(devs, 'locked').id, 'mac');
   assert.equal(chooseDevice([], ''), null);
+});
+
+test('guessMarket: Cloudflare country > browser language region > US', () => {
+  assert.equal(guessMarket({ serverCountry: 'CH', languages: ['en-US'] }), 'CH');
+  assert.equal(guessMarket({ serverCountry: 'ch' }), 'CH');
+  assert.equal(guessMarket({ serverCountry: 'XX', languages: ['fr-CH', 'en'] }), 'CH');
+  assert.equal(guessMarket({ serverCountry: 'T1', languages: ['zh-Hant-TW'] }), 'TW');
+  assert.equal(guessMarket({ serverCountry: null, languages: ['en'] }), 'US');
+  assert.equal(guessMarket(), 'US');
 });
