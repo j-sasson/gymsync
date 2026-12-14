@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c0f13">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-title" content="GymSync">
+  <title>GymSync</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand"><img src="icon.svg" alt="" width="28" height="28">GymSync</div>
+      <button class="ghost" id="openSetup" type="button">Setup</button>
+    </header>
+
+    <!-- ============ MAIN SCREEN ============ -->
+    <main id="mainView">
+      <div class="banner" id="banner" role="alert" hidden>
+        <p id="bannerText"></p>
+        <div class="banner-actions" id="bannerActions"></div>
+      </div>
+
+      <section class="now" aria-live="polite">
+        <div class="cover">
+          <img id="cover" alt="" hidden>
+          <div class="cover-ph" id="coverPh" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="56" height="56"><path fill="currentColor" d="M9 18.5a3 3 0 1 1-2-2.83V5.5l12-2.5v12.5a3 3 0 1 1-2-2.83V7.06l-8 1.67z"/></svg>
+          </div>
+        </div>
+        <p class="eyebrow" id="nowLabel">Ready</p>
+        <h1 id="nowTitle">Tap Start when the music is playing</h1>
+        <p class="artist" id="nowArtist">GymSync listens, finds the song and starts it in your Spotify at the same second.</p>
+        <div class="bar" aria-hidden="true"><div id="nowBar"></div></div>
+        <div class="times"><span id="nowPos"></span><span id="nowDur"></span></div>
+        <p class="sync" id="syncLine"></p>
+      </section>
+
+      <section class="state">
+        <div class="state-row">
+          <span class="dot" id="stateDot"></span>
+          <span id="stateText">Stopped</span>
+          <span class="state-extra" id="stateExtra"></span>
+        </div>
+        <div class="meter" aria-hidden="true"><div id="meterFill"></div></div>
+      </section>
+
+      <button class="big start" id="startBtn" type="button">Start</button>
+      <button class="big stop" id="stopBtn" type="button" hidden>Stop</button>
+
+      <section class="nudge" id="nudge" hidden>
+        <p>Not quite together? Fine-tune: <strong id="adjustValue"></strong></p>
+        <div class="nudge-row">
+          <button type="button" id="nudgeBack">◀ Spotify is ahead<small>go back 0.25 s</small></button>
+          <button type="button" id="nudgeFwd">Spotify is behind ▶<small>jump ahead 0.25 s</small></button>
+        </div>
+      </section>
+
+      <p class="wake" id="wakeLine"></p>
+
+      <details class="log">
+        <summary>Activity</summary>
+        <ol id="log"></ol>
+      </details>
+    </main>
+
+    <!-- ============ SETUP & TESTS ============ -->
+    <section id="setupView" hidden>
+      <div class="setup-head">
+        <button class="ghost" id="closeSetup" type="button">← Back</button>
+        <h2>Setup &amp; tests</h2>
+      </div>
+      <p class="hint">Go through these once, top to bottom. Each step has its own test button.</p>
+
+      <article class="step">
+        <h3><span class="num">1</span>Server &amp; app password</h3>
+        <p>Type the <code>APP_PASSWORD</code> you saved in Cloudflare. It stays on this phone.</p>
+        <input type="password" id="pwInput" autocomplete="current-password" placeholder="App password" autocapitalize="off" spellcheck="false">
+        <button class="btn" id="pwSave" type="button">Save &amp; check server</button>
+        <div class="result" id="r1"></div>
+      </article>
+
+      <article class="step">
+        <h3><span class="num">2</span>Microphone</h3>
+        <p>Play music near the phone, then test. When Safari asks, allow the microphone.</p>
+        <label class="field">Microphone
+          <select id="micSelect"><option value="">Automatic (prefers the iPhone mic)</option></select>
+        </label>
+        <button class="btn" id="micTest" type="button">Test microphone (3 s)</button>
+        <div class="meter small" aria-hidden="true"><div id="micTestMeter"></div></div>
+        <div class="result" id="r2"></div>
+        <audio id="micPlayback" controls hidden></audio>
+      </article>
+
+      <article class="step">
+        <h3><span class="num">3</span>Song recognition</h3>
+        <p>Play a well-known song on a speaker, TV or laptop, then tap. Compare the time shown with the player.</p>
+        <button class="btn" id="recTest" type="button">Identify a song</button>
+        <div class="result" id="r3"></div>
+      </article>
+
+      <article class="step">
+        <h3><span class="num">4</span>Connect Spotify</h3>
+        <p>Your Spotify app's Redirect URI must be exactly:</p>
+        <div class="copy-row"><code id="redirectUri"></code><button class="link" id="copyRedirect" type="button">Copy</button></div>
+        <button class="btn" id="spLogin" type="button">Connect Spotify</button>
+        <button class="btn secondary" id="spLogout" type="button" hidden>Disconnect Spotify</button>
+        <div class="result" id="r4"></div>
+      </article>
+
+      <article class="step">
+        <h3><span class="num">5</span>Spotify device &amp; playback</h3>
+        <p>Open the Spotify app, play any song for a second, then come back to Safari.</p>
+        <a class="btn secondary" href="spotify:" id="openSpotify">Open the Spotify app</a>
+        <button class="btn" id="devFind" type="button">Find my devices</button>
+        <label class="field">Play on
+          <select id="devSelect"><option value="">Automatic (active device, else this iPhone)</option></select>
+        </label>
+        <button class="btn" id="playTest" type="button">Play test song</button>
+        <div class="result" id="r5"></div>
+      </article>
+
+      <article class="step">
+        <h3><span class="num">6</span>Keep the screen awake</h3>
+        <button class="btn" id="wakeTest" type="button">Test screen wake lock</button>
+        <div class="result" id="r6"></div>
+      </article>
+
+      <article class="step">
+        <h3><span class="num">7</span>Settings</h3>
+        <label class="field">Listen again every <output id="intervalOut"></output>
+          <input type="range" id="intervalIn" min="20" max="30" step="1">
+        </label>
+        <label class="field">Clip length <output id="clipOut"></output>
+          <input type="range" id="clipIn" min="8" max="10" step="1">
+        </label>
+        <label class="field">When to listen
+          <select id="modeIn">
+            <option value="auto">Automatic (recommended)</option>
+            <option value="interval">Every few seconds, always</option>
+            <option value="songend">Only when a song should be ending</option>
+          </select>
+        </label>
+        <p class="hint small">Automatic listens every few seconds. If your iPhone pauses Spotify while the mic listens, it switches to listening only when a song should be ending.</p>
+        <label class="field">Spotify start delay <output id="leadOut"></output>
+          <input type="range" id="leadIn" min="0" max="1500" step="50">
+        </label>
+        <div class="copy-row">Fine-tune from the ◀ ▶ buttons: <strong id="adjustSetting"></strong><button class="link" id="adjustReset" type="button">Reset</button></div>
+      </article>
+
+      <button class="big start" id="doneSetup" type="button">Done</button>
+    </section>
+  </div>
+</body>
+</html>

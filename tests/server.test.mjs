@@ -1,0 +1,195 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { hmacSha1Base64, acrStringToSign, parseACR, parseAudD, parseTimecode, providerOrder, cleanHost } from '../lib/recognition.js';
+import { handleIdentify, handleStatus, handleConfig } from '../lib/server.js';
+
+const ENV = {
+  APP_PASSWORD: 'open-sesame',
+  ACR_HOST: 'https://identify-eu-west-1.acrcloud.com/',
+  ACR_ACCESS_KEY: 'key123',
+  ACR_ACCESS_SECRET: 'secret456',
+  SPOTIFY_CLIENT_ID: 'client789',
+};
+
+const acrSuccess = (over = {}) => ({
+  status: { code: 0, msg: 'Success' },
+  metadata: {
+    music: [
+      {
+        title: 'Blinding Lights',
+        artists: [{ name: 'The Weeknd' }],
+        album: { name: 'After Hours' },
+        duration_ms: 200040,
+        play_offset_ms: 61040,
+        db_end_time_offset_ms: 61280,
+        sample_end_time_offset_ms: 8900,
+        acrid: 'abc123',
+        score: 100,
+        external_ids: { isrc: 'usug11904206' },
+        external_metadata: { spotify: { track: { id: '0VjIjW4GlUZAMYd2vXMi3b', name: 'Blinding Lights' } } },
+        ...over,
+      },
+    ],
+  },
+});
+
+function request(body, headers = {}) {
+  return new Request('https://gymsync.pages.dev/api/identify', { method: 'POST', body, headers: { 'content-type': 'audio/wav', ...headers } });
+}
+
+test('HMAC-SHA1 signature matches Node crypto', async () => {
+  const msg = acrStringToSign('key123', 1700000000);
+  assert.equal(msg, 'POST\n/v1/identify\nkey123\naudio\n1\n1700000000');
+  const expected = createHmac('sha1', 'secret456').update(msg).digest('base64');
+  assert.equal(await hmacSha1Base64('secret456', msg), expected);
+});
+
+test('cleanHost strips scheme and path', () => {
+  assert.equal(cleanHost(' https://identify-eu-west-1.acrcloud.com/v1/identify '), 'identify-eu-west-1.acrcloud.com');
+});
+
+test('parseACR uses the exact alignment when present', () => {
+  const r = parseACR(acrSuccess(), 9000);
+  assert.equal(r.matched, true);
+  assert.equal(r.title, 'Blinding Lights');
+  assert.deepEqual(r.artists, ['The Weeknd']);
+  assert.equal(r.positionAtClipEndMs, 61280 + (9000 - 8900));
+  assert.equal(r.positionSource, 'alignment');
+  assert.equal(r.isrc, 'USUG11904206');
+  assert.equal(r.spotifyId, '0VjIjW4GlUZAMYd2vXMi3b');
+  assert.equal(r.durationMs, 200040);
+});
+
+test('parseACR falls back to play_offset_ms', () => {
+  const r = parseACR(acrSuccess({ db_end_time_offset_ms: undefined, sample_end_time_offset_ms: undefined }), 9000);
+  assert.equal(r.positionAtClipEndMs, 61040);
+  assert.equal(r.positionSource, 'play_offset');
+});
+
+test('parseACR handles array-shaped ISRC and Spotify metadata', () => {
+  const r = parseACR(acrSuccess({ external_ids: { isrc: ['GBAAA0000001'] }, external_metadata: { spotify: [{ track: { id: 'xyz' } }] } }), 9000);
+  assert.equal(r.isrc, 'GBAAA0000001');
+  assert.equal(r.spotifyId, 'xyz');
+});
+
+test('parseACR: no result and errors', () => {
+  assert.deepEqual(parseACR({ status: { code: 1001, msg: 'No result' } }, 9000), { matched: false, provider: 'acrcloud', reason: 'no_match' });
+  assert.equal(parseACR({ status: { code: 2004 } }, 9000).reason, 'bad_audio');
+  assert.throws(() => parseACR({ status: { code: 3003, msg: 'limit exceeded' } }, 9000), (e) => e.retryWithNext === true && /limit/.test(e.message));
+  assert.throws(() => parseACR({ status: { code: 3014, msg: 'invalid signature' } }, 9000), (e) => e.retryWithNext === false && /ACR_ACCESS_SECRET/.test(e.message));
+});
+
+test('parseTimecode', () => {
+  assert.equal(parseTimecode('00:56'), 56);
+  assert.equal(parseTimecode('3:05'), 185);
+  assert.equal(parseTimecode('1:02:03'), 3723);
+  assert.equal(parseTimecode('abc'), null);
+  assert.equal(parseTimecode(undefined), null);
+});
+
+test('parseAudD', () => {
+  const r = parseAudD(
+    {
+      status: 'success',
+      result: {
+        artist: 'The Weeknd',
+        title: 'Blinding Lights',
+        timecode: '01:01',
+        spotify: { id: 'sp1', duration_ms: 200040, external_ids: { isrc: 'USUG11904206' }, artists: [{ name: 'The Weeknd' }], name: 'Blinding Lights' },
+      },
+    },
+    9000,
+  );
+  assert.equal(r.matched, true);
+  assert.equal(r.positionAtClipEndMs, 61000 + 500 + 9000);
+  assert.equal(r.spotifyId, 'sp1');
+  assert.equal(r.isrc, 'USUG11904206');
+  assert.deepEqual(parseAudD({ status: 'success', result: null }, 9000).matched, false);
+  assert.throws(() => parseAudD({ status: 'error', error: { error_code: 901, error_message: 'no api_token' } }, 9000), /AudD error 901/);
+});
+
+test('providerOrder', () => {
+  assert.deepEqual(providerOrder(ENV), ['acrcloud']);
+  assert.deepEqual(providerOrder({ ...ENV, AUDD_API_TOKEN: 't' }), ['acrcloud', 'audd']);
+  assert.deepEqual(providerOrder({ ...ENV, AUDD_API_TOKEN: 't', RECOGNITION_PROVIDER: 'audd' }), ['audd', 'acrcloud']);
+  assert.deepEqual(providerOrder({ AUDD_API_TOKEN: 't' }), ['audd']);
+  assert.deepEqual(providerOrder({}), []);
+});
+
+test('identify endpoint refuses without APP_PASSWORD configured', async () => {
+  const res = await handleIdentify(request(new Uint8Array(10), { 'x-gymsync-password': 'x' }), { ...ENV, APP_PASSWORD: '' });
+  assert.equal(res.status, 500);
+  assert.equal((await res.json()).code, 'no_password_configured');
+});
+
+test('identify endpoint rejects a wrong or missing password', async () => {
+  assert.equal((await handleIdentify(request(new Uint8Array(10), { 'x-gymsync-password': 'nope' }), ENV)).status, 401);
+  assert.equal((await handleIdentify(request(new Uint8Array(10)), ENV)).status, 401);
+});
+
+test('identify endpoint rejects empty audio', async () => {
+  const res = await handleIdentify(request(new Uint8Array(0), { 'x-gymsync-password': 'open-sesame' }), ENV);
+  assert.equal(res.status, 400);
+});
+
+test('identify endpoint signs and forwards to ACRCloud', async () => {
+  const audio = new Uint8Array(1234).fill(7);
+  let seen = null;
+  const fakeFetch = async (url, init) => {
+    seen = { url, form: init.body };
+    return new Response(JSON.stringify(acrSuccess()), { status: 200 });
+  };
+  const res = await handleIdentify(request(audio, { 'x-gymsync-password': 'open-sesame', 'x-clip-ms': '9000' }), ENV, fakeFetch);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.matched, true);
+  assert.equal(body.positionAtClipEndMs, 61380);
+
+  assert.equal(seen.url, 'https://identify-eu-west-1.acrcloud.com/v1/identify');
+  const f = seen.form;
+  assert.equal(f.get('access_key'), 'key123');
+  assert.equal(f.get('data_type'), 'audio');
+  assert.equal(f.get('signature_version'), '1');
+  assert.equal(f.get('sample_bytes'), '1234');
+  assert.equal((await f.get('sample').arrayBuffer()).byteLength, 1234);
+  const expectedSig = createHmac('sha1', 'secret456').update(acrStringToSign('key123', f.get('timestamp'))).digest('base64');
+  assert.equal(f.get('signature'), expectedSig);
+});
+
+test('identify falls back to AudD when ACRCloud quota is used up', async () => {
+  const calls = [];
+  const fakeFetch = async (url) => {
+    calls.push(url);
+    if (url.includes('acrcloud')) return new Response(JSON.stringify({ status: { code: 3003, msg: 'limit exceeded' } }));
+    return new Response(JSON.stringify({ status: 'success', result: { artist: 'A', title: 'B', timecode: '00:10' } }));
+  };
+  const res = await handleIdentify(request(new Uint8Array(100), { 'x-gymsync-password': 'open-sesame', 'x-clip-ms': '9000' }), { ...ENV, AUDD_API_TOKEN: 'tok' }, fakeFetch);
+  const body = await res.json();
+  assert.equal(body.provider, 'audd');
+  assert.equal(calls.length, 2);
+});
+
+test('identify reports provider errors clearly', async () => {
+  const fakeFetch = async () => new Response(JSON.stringify({ status: { code: 3001, msg: 'Missing/Invalid Access Key' } }));
+  const res = await handleIdentify(request(new Uint8Array(100), { 'x-gymsync-password': 'open-sesame' }), ENV, fakeFetch);
+  assert.equal(res.status, 502);
+  assert.match((await res.json()).error, /ACR_ACCESS_KEY/);
+});
+
+test('status endpoint reports presence of keys, never values', async () => {
+  const req = new Request('https://x/api/status', { method: 'POST', headers: { 'x-gymsync-password': 'open-sesame' } });
+  const res = await handleStatus(req, ENV);
+  const text = await res.text();
+  assert.equal(res.status, 200);
+  assert.ok(!text.includes('secret456') && !text.includes('key123') && !text.includes('open-sesame'));
+  const body = JSON.parse(text);
+  assert.equal(body.acrcloud.configured, true);
+  assert.equal(body.acrcloud.hostLooksRight, true);
+  assert.equal(body.spotifyClientId, true);
+});
+
+test('config endpoint exposes only the public Spotify client ID', async () => {
+  const body = await handleConfig(ENV).json();
+  assert.deepEqual(body, { spotifyClientId: 'client789', passwordConfigured: true });
+});

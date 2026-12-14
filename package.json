@@ -1,0 +1,10 @@
+{
+  "name": "gymsync",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Listens to the gym's music and plays the same song, at the same second, in your Spotify.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}
