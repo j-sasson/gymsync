@@ -583,33 +583,62 @@ async function startPlayback(cur) {
   throw new AppError(NO_DEVICE_MSG, 'no_device');
 }
 
-// Spotify sometimes ignores the start position when it has to wake up first, and plays the
-// song from 0:00. Check where it really is shortly after starting, and move it if needed.
+// Spotify sometimes ignores the start position when the phone's Spotify has to wake up, and
+// plays from 0:00, possibly while still reporting the position it was asked for. So once
+// Spotify really plays our song: on iPhone set the position once more anyway, elsewhere only
+// if it reports being off by 1 s or more; then check again and correct up to twice.
 async function fixStartPosition(cur, deviceId, target) {
-  for (let check = 0; check < 3; check++) {
-    await sleep(check === 0 ? 1200 : 1000);
-    if (!engine.running || engine.current !== cur || !cur.playing) return;
-    let state;
+  const stillCurrent = () => engine.running && engine.current === cur && cur.playing;
+  const waitStart = performance.now();
+  let state = null;
+  for (let i = 0; i < 12 && !state; i++) {
+    await sleep(500);
+    if (!stillCurrent()) return;
     try {
-      state = await spotify.getPlayer();
+      const s = await spotify.getPlayer();
+      if (s.data?.is_playing && s.data.item && isOurTrack(s.data.item, cur.track)) state = s;
     } catch {
       return; // only a check
     }
+  }
+  if (!state) {
+    log('Spotify didn’t report playing the song within 6 s, so its position couldn’t be checked.', 'warn');
+    return;
+  }
+  const secsToStart = ((performance.now() - waitStart) / 1000).toFixed(1);
+  let force = pausesForListening();
+  for (let check = 0; check < 3; check++) {
+    if (check > 0) {
+      await sleep(1000);
+      if (!stillCurrent()) return;
+      try {
+        state = await spotify.getPlayer();
+      } catch {
+        return;
+      }
+    }
     const d = state.data;
-    if (!d?.is_playing || !d.item || !isOurTrack(d.item, cur.track)) continue; // not started yet
+    if (!d?.is_playing || !d.item || !isOurTrack(d.item, cur.track)) return;
     const now = performance.now();
     const spotifyPos = d.progress_ms + (now - state.receivedAt);
     const expected = gymPositionAt(cur.anchor, now) + settings.syncAdjustMs;
-    if (Math.abs(spotifyPos - expected) < 1000) return; // in sync
+    const off = Math.abs(spotifyPos - expected) >= 1000;
+    if (!off && !force) return; // in sync
     const pos = target();
     if (pos === null) return;
     try {
       await spotify.seek({ deviceId: deviceId || undefined, positionMs: pos });
-      log(`Spotify started at ${fmtTime(spotifyPos)} instead of ${fmtTime(expected)}. Moved it to the right spot.`, 'warn');
     } catch (e) {
-      log(`Spotify started at ${fmtTime(spotifyPos)} instead of ${fmtTime(expected)}, and refused to move (${e.detail || e.message}).`, 'warn');
+      log(`Spotify is at ${fmtTime(spotifyPos)} instead of ${fmtTime(expected)}, and refused to move (${e.detail || e.message}).`, 'warn');
       return;
     }
+    log(
+      off
+        ? `Spotify was at ${fmtTime(spotifyPos)} instead of ${fmtTime(expected)}. Moved it to the right spot.`
+        : `Spotify playing after ${secsToStart} s, reports ${fmtTime(spotifyPos)}. Set it to ${fmtTime(pos)} once more to be sure.`,
+      off ? 'warn' : 'info',
+    );
+    force = false;
   }
 }
 
@@ -728,10 +757,14 @@ async function nudge(deltaMs) {
   $('adjustValue').textContent = fmtSigned(settings.syncAdjustMs);
   $('adjustSetting').textContent = fmtSigned(settings.syncAdjustMs);
   const cur = engine.current;
-  if (!cur?.playing) return;
+  if (!cur?.playing || !cur.track) return;
+  // Jump within the song (seek) rather than restarting it: some phones' Spotify ignores the
+  // start position of a restart and plays from 0:00.
+  const pos = playTarget({ anchor: cur.anchor, nowMs: performance.now(), syncAdjustMs: settings.syncAdjustMs, leadMs: settings.leadMs, durationMs: cur.track.duration_ms });
+  if (pos === null) return;
   try {
-    await startPlayback(cur);
-    log(`Fine-tune is now ${fmtSigned(settings.syncAdjustMs)} (saved for next time).`);
+    await spotify.seek({ deviceId: engine.deviceId || undefined, positionMs: pos });
+    log(`Fine-tune is now ${fmtSigned(settings.syncAdjustMs)} (saved for next time). Moved Spotify to ${fmtTime(pos)}.`);
   } catch (e) {
     handleError(e);
   }

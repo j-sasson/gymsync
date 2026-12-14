@@ -35,7 +35,7 @@ function serve() {
 const TRACK_A = { id: 'trackA', uri: 'spotify:track:trackA', name: 'Blinding Lights', duration_ms: 200_000, artists: [{ name: 'The Weeknd' }], album: { images: [] } };
 const TRACK_B = { id: 'trackB', uri: 'spotify:track:trackB', name: 'Levitating', duration_ms: 203_000, artists: [{ name: 'Dua Lipa' }], album: { images: [] }, external_ids: { isrc: 'GBAHT2000942' } };
 
-async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgent, refuseAfterListenMs = 0, waitMs, check }) {
+async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgent, refuseAfterListenMs = 0, nudgeAtMs = null, waitMs, check }) {
   const server = await serve();
   const base = `http://127.0.0.1:${server.address().port}/`;
   // PW_CHANNEL=chromium uses full Chromium: Playwright's default headless shell can stall the audio timers.
@@ -109,7 +109,13 @@ async function scenario({ mode, gym, player, devicesEmptyFirst = false, userAgen
 
   await page.goto(base);
   await page.click('#startBtn');
-  await page.waitForTimeout(waitMs);
+  if (nudgeAtMs !== null) {
+    await page.waitForTimeout(nudgeAtMs);
+    await page.click('#nudgeFwd'); // "Spotify is behind": +0.25 s
+    await page.waitForTimeout(waitMs - nudgeAtMs);
+  } else {
+    await page.waitForTimeout(waitMs);
+  }
   const ui = await page.evaluate(() => ({
     title: document.getElementById('nowTitle').textContent,
     sync: document.getElementById('syncLine').textContent,
@@ -173,7 +179,7 @@ await scenario({
   mode: 'auto',
   gym: (call, elapsed) => gymSong(call, Math.min(elapsed, 20_000)) && { ...gymSong(call, 0), positionAtClipEndMs: 60_000 + elapsed },
   player: (plays, elapsed) => ({ is_playing: false, progress_ms: plays.at(-1).position_ms + 3_000, item: TRACK_A }),
-  waitMs: 20_000,
+  waitMs: 30_000, // this fake Spotify never reports playing, so each start-position check waits its full 6 s
   check({ plays, ui }) {
     console.log(ui.log.join('\n'));
     assert.ok(ui.log.some((l) => l.includes('paused Spotify while the mic listened')), 'mic pause detected');
@@ -203,9 +209,14 @@ await scenario({
     return { is_playing: !paused, progress_ms: last.position_ms + (elapsed - last.at), item: last.uris[0].endsWith('A') ? TRACK_A : TRACK_B, device: { id: 'iphone' } };
   },
   waitMs: 27_000,
-  check({ plays, pauses, ui, identifyCalls }) {
+  check({ plays, pauses, seeks, ui, identifyCalls }) {
     console.log(ui.log.join('\n'));
-    console.log('plays:', plays, 'pauses:', pauses, 'listens:', identifyCalls);
+    console.log('plays:', plays, 'pauses:', pauses, 'seeks:', seeks, 'listens:', identifyCalls);
+    assert.equal(seeks.length, 2, 'on iPhone the position is set once more after each song starts');
+    for (const sk of seeks) {
+      const song = sk.at < 15_000 ? 185_000 + sk.at : sk.at - 15_000;
+      assert.ok(Math.abs(sk.position_ms - (song + 500)) < 400, `re-set to the gym's position (got ${sk.position_ms}, expected ≈${song + 500})`);
+    }
     const a = plays[0];
     assert.deepEqual(a.uris, ['spotify:track:trackA']);
     const expectedA = 185_000 + a.at + 500;
@@ -240,7 +251,7 @@ await scenario({
   },
 });
 
-console.log('\nScenario 5: Spotify ignores the start position and plays from 0:00');
+console.log('\nScenario 5: Spotify ignores the start position and plays from 0:00; then fine-tune +0.25 s');
 await scenario({
   mode: 'auto',
   userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1',
@@ -252,14 +263,18 @@ await scenario({
     const progress = seek && seek.at > last.at ? seek.position_ms + (elapsed - seek.at) : elapsed - last.at; // started at 0:00
     return { is_playing: true, progress_ms: progress, item: TRACK_A, device: { id: 'iphone' } };
   },
-  waitMs: 12_000,
+  nudgeAtMs: 9_000,
+  waitMs: 13_000,
   check({ plays, seeks, ui }) {
     console.log(ui.log.join('\n'));
-    assert.equal(plays.length, 1);
-    assert.equal(seeks.length, 1, 'moved Spotify once');
+    assert.equal(plays.length, 1, 'never restarted the song (fine-tune jumps instead)');
+    assert.equal(seeks.length, 2, 'moved Spotify once after the start, once for the fine-tune');
     const expected = 60_000 + seeks[0].at + 500;
     assert.ok(Math.abs(seeks[0].position_ms - expected) < 400, `moved to the gym's position (got ${seeks[0].position_ms}, expected ≈${expected})`);
     assert.ok(ui.log.some((l) => l.includes('Moved it to the right spot')), 'reported the fix');
+    const expectedNudge = 60_000 + seeks[1].at + 500 + 250;
+    assert.ok(Math.abs(seeks[1].position_ms - expectedNudge) < 400, `fine-tune jumped 0.25 s ahead (got ${seeks[1].position_ms}, expected ≈${expectedNudge})`);
+    assert.ok(ui.log.some((l) => l.includes('Fine-tune is now +0.25 s')), 'fine-tune logged');
   },
 });
 
