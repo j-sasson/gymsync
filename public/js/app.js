@@ -872,7 +872,7 @@ async function checkServer() {
 }
 
 function usageLine(u) {
-  if (!u?.limits) return ['', 'Daily limits are off. To cap your recognition bill, add the database (README, section G).'];
+  if (!u?.limits) return ['', 'Daily limits are off. To cap your recognition bill, add the database (see docs/SETUP.md).'];
   if (u.error) return ['warn', `⚠ Daily limits are on, but the count can’t be read (${u.error}).`];
   if ('everyoneToday' in u) return ['ok', `✓ Daily limits on: ${u.perPerson} listens per person, ${u.total} in total. Used today by everyone: ${u.everyoneToday}. (You’re never limited.)`];
   return ['', `Today: ${u.youToday} of your ${u.perPerson} listens used.`];
