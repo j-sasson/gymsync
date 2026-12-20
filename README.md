@@ -4,6 +4,8 @@ GymSync is an iPhone web app that plays the gym's music in your own headphones. 
 
 It runs in Safari, with nothing to install.
 
+**Live at [gymsync-6xr.pages.dev](https://gymsync-6xr.pages.dev).** Login is invite-only, because Spotify limits apps like this to 5 users.
+
 ## How it works
 
 ```
@@ -70,4 +72,4 @@ PW_CHANNEL=chromium node tests/browser.e2e.mjs
 - On iPhone, the music pauses for about 10 seconds at each song change while the app listens.
 - Safari has to stay open with the screen on.
 - Sped-up gym remixes and DJ mixes may be recognised as the original song, so they won't line up.
-- Spotify limits apps like this to 5 invited users, so there is no public version to try.
+- Only people the owner has invited can log in, up to Spotify's limit of 5.
