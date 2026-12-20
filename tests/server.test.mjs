@@ -192,7 +192,7 @@ test('status endpoint reports presence of keys, never values', async () => {
 
 test('config endpoint exposes only the public Spotify client ID', async () => {
   const body = await handleConfig(ENV).json();
-  assert.deepEqual(body, { spotifyClientId: 'client789', passwordConfigured: true, ownApps: false, country: null });
+  assert.deepEqual(body, { spotifyClientId: 'client789', passwordConfigured: true, country: null });
 });
 
 test('config endpoint passes on the visitor country Cloudflare detected', async () => {
@@ -282,7 +282,7 @@ test('login reports Spotify errors and bad requests', async () => {
   assert.equal((await handleLogin(loginRequest(LOGIN), { ...ENV, APP_PASSWORD: '' }, badCode)).status, 500);
 });
 
-// ---------- people's own Spotify apps + daily limits ----------
+// ---------- daily limits ----------
 
 // Stands in for Cloudflare D1 (same calls GymSync uses), backed by a real SQLite database.
 function fakeD1({ failing = false } = {}) {
@@ -300,7 +300,6 @@ function fakeD1({ failing = false } = {}) {
     },
   };
 }
-const OWN_ID = 'abcdef0123456789abcdef0123456789';
 
 test('limitsOf: defaults and Cloudflare overrides', () => {
   assert.deepEqual(limitsOf({}), { perPerson: 300, total: 1000 });
@@ -308,50 +307,16 @@ test('limitsOf: defaults and Cloudflare overrides', () => {
   assert.deepEqual(limitsOf({ DAILY_LIMIT_PER_PERSON: 'lots', DAILY_LIMIT_TOTAL: '0' }), { perPerson: 300, total: 1000 });
 });
 
-test('config says whether own Spotify apps are allowed', async () => {
-  assert.equal((await handleConfig({ ...ENV, DB: fakeD1() }).json()).ownApps, true);
-});
-
-test('own-app login: refused until daily limits are on, then uses the person’s Client ID', async () => {
+test('login always uses the owner’s Spotify app, even when a page sends another Client ID', async () => {
   const calls = [];
   const fakeFetch = async (url, init = {}) => {
     calls.push({ url: String(url), init });
     if (String(url).includes('/api/token')) return new Response(JSON.stringify({ access_token: 'AT', refresh_token: 'RT', expires_in: 3600 }));
     return new Response(JSON.stringify({ id: 'sam', display_name: 'Sam' }));
   };
-  const off = await handleLogin(loginRequest({ ...LOGIN, clientId: OWN_ID }), ENV, fakeFetch);
-  assert.equal(off.status, 403);
-  assert.equal((await off.json()).code, 'own_apps_off');
-  assert.equal(calls.length, 0, 'never contacted Spotify');
-
-  const bad = await handleLogin(loginRequest({ ...LOGIN, clientId: 'not-an-id' }), { ...ENV, DB: fakeD1() }, fakeFetch);
-  assert.equal((await bad.json()).code, 'bad_client_id');
-
-  const res = await handleLogin(loginRequest({ ...LOGIN, clientId: OWN_ID }), { ...ENV, DB: fakeD1() }, fakeFetch);
+  const res = await handleLogin(loginRequest({ ...LOGIN, clientId: 'someone-elses-app' }), { ...ENV, DB: fakeD1() }, fakeFetch);
   assert.equal(res.status, 200);
-  const body = await res.json();
-  assert.equal(body.ownApp, true);
-  assert.equal(new URLSearchParams(calls[0].init.body).get('client_id'), OWN_ID);
-  assert.deepEqual(await verifySession(body.session, 'open-sesame'), { id: 'sam', name: 'Sam' });
-});
-
-test('login with the owner’s Client ID sent explicitly still counts as invited', async () => {
-  const fakeFetch = async (url) =>
-    String(url).includes('/api/token') ? new Response(JSON.stringify({ access_token: 'AT', refresh_token: 'RT' })) : new Response(JSON.stringify({ id: 'alex' }));
-  const res = await handleLogin(loginRequest({ ...LOGIN, clientId: 'client789' }), ENV, fakeFetch);
-  assert.equal(res.status, 200);
-  assert.equal((await res.json()).ownApp, false);
-});
-
-test('own-app login explains a Spotify refusal', async () => {
-  const fakeFetch = async (url) =>
-    String(url).includes('/api/token')
-      ? new Response(JSON.stringify({ access_token: 'AT', refresh_token: 'RT' }))
-      : new Response(JSON.stringify({ error: { status: 403, message: 'Active premium subscription required for the owner of the app.' } }), { status: 403 });
-  const res = await handleLogin(loginRequest({ ...LOGIN, clientId: OWN_ID }), { ...ENV, DB: fakeD1() }, fakeFetch);
-  const body = await res.json();
-  assert.equal(body.code, 'own_app_refused');
-  assert.match(body.error, /Active premium subscription required/);
+  assert.equal(new URLSearchParams(calls[0].init.body).get('client_id'), 'client789');
 });
 
 test('daily limits: per person, in total, owner never counted, new day resets', async () => {

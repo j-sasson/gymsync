@@ -80,26 +80,10 @@
 
       <article class="step">
         <h3><span class="num">1</span>Connect Spotify</h3>
-        <p>Log in with your Spotify Premium account. Invited by the person who runs this GymSync? Just tap Connect Spotify.</p>
+        <p>Log in with your Spotify Premium account. It must be an account the person who runs this GymSync has added (they add your Spotify email in their Spotify dashboard).</p>
         <button class="btn" id="spLogin" type="button">Connect Spotify</button>
         <button class="btn secondary" id="spLogout" type="button" hidden>Disconnect Spotify</button>
         <div class="result" id="r4"></div>
-        <details class="own-app" id="ownApp" hidden>
-          <summary>Not invited? Use your own Spotify app (5 minutes, once)</summary>
-          <p>Spotify lets each app serve only a few people, so you make your own free one. You need Spotify Premium.</p>
-          <ol class="own-steps">
-            <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a> and log in with your Spotify account. Accept the terms and confirm your email if asked.</li>
-            <li>Tap <strong>Create app</strong>. Name: <em>GymSync</em>. Description: anything. Under <strong>Redirect URIs</strong> paste this, then tap <strong>Add</strong>:
-              <div class="copy-row"><code id="ownRedirectUri"></code><button class="link" id="copyOwnRedirect" type="button">Copy</button></div>
-            </li>
-            <li>Tick <strong>Web API</strong>, accept the terms, tap <strong>Save</strong>.</li>
-            <li>Open the app’s <strong>Settings</strong>, copy the <strong>Client ID</strong> and paste it here:</li>
-          </ol>
-          <input type="text" id="ownClientId" placeholder="Client ID (32 letters and numbers)" autocapitalize="off" autocomplete="off" spellcheck="false">
-          <button class="btn" id="ownSave" type="button">Use my app &amp; connect Spotify</button>
-          <button class="link" id="ownClear" type="button" hidden>Stop using my own app</button>
-          <div class="result" id="rOwn"></div>
-        </details>
       </article>
 
       <article class="step">

@@ -48,9 +48,9 @@ The GymSync server finishes each Spotify login itself and then hands the phone a
 | C | **Spotify for Developers** (free, uses your Premium login) | `Client ID` | Cloudflare variable `SPOTIFY_CLIENT_ID` |
 | D | *You make it up* | An app password, e.g. four random words | Cloudflare variable `APP_PASSWORD` **and** typed once on your phone |
 | (opt.) | AudD | API token | Cloudflare variable `AUDD_API_TOKEN` |
-| (opt.) | Cloudflare D1 database (free) | daily limits, needed to let anyone join (section G) | Pages binding `DB` |
+| (opt.) | Cloudflare D1 database (free) | daily limits (section G) | Pages binding `DB` |
 
-You also need **GitHub**, which you already have. The code is in its own private repository, `gymsync`, on branch `main`.
+You also need **GitHub**, which you already have. The code is in its own repository, `gymsync`, on branch `main`.
 
 Do them in the order A → B → C → D → E. Spotify needs your Cloudflare address, so Cloudflare comes first.
 
@@ -135,11 +135,9 @@ You can do all of this in a browser. A computer is easier for steps A–D; your 
 
 To remove someone, delete them from User Management. If someone you didn't add tries, they see "Spotify hasn't approved this account for this GymSync yet". Everyone who uses it adds to your ACRCloud bill once the trial ends.
 
-### G. Letting anyone join with their own Spotify app (no limit on people)
+### G. Daily limits (optional)
 
-Spotify allows each app only 5 people, so people you haven't invited can make their own free Spotify app (about 5 minutes, once) and paste its Client ID into GymSync. Their logins don't use your 5 places. This is a grey area in Spotify's developer rules: each person becomes the "developer" of their own app.
-
-Because anyone with the link could then use your ACRCloud account, this only switches on once **daily limits** are on. Limits need a small free Cloudflare database:
+Daily limits cap your ACRCloud bill. They need a small free Cloudflare database:
 
 1. Cloudflare → **Storage & Databases → D1 SQL Database → Create**. Name it `gymsync`, keep the defaults, **Create**. (GymSync makes its own table on first use.)
 2. **Workers & Pages → gymsync → Settings → Bindings → Add → D1 database.** Variable name: `DB` (exactly that). Database: `gymsync`. **Save.**
@@ -153,16 +151,7 @@ Because anyone with the link could then use your ACRCloud account, this only swi
 4. **Deployments → latest Production deployment → ⋯ → Retry deployment.**
 5. Check: on your phone, **Setup → Owner only → Save & check server** should say "✓ Daily limits on: … Used today by everyone: …".
 
-Days are counted in UTC. You (with the app password) are never limited. Invited friends count towards the limits too. Over a limit, GymSync stops and says "works again tomorrow" instead of calling ACRCloud. If the database can't be reached, it also refuses rather than risk a bill. To switch public joining off again, remove the `DB` binding and redeploy.
-
-### How to join GymSync (send this to people)
-
-> **GymSync** plays the gym's music in your headphones, from your own Spotify, in sync. You need an iPhone and Spotify Premium.
->
-> 1. Open **https://gymsync-6xr.pages.dev** in Safari, tap **Setup**.
-> 2. Under **1. Connect Spotify**, open **Not invited? Use your own Spotify app** and follow the 4 steps (about 5 minutes, once): make a free app at developer.spotify.com, paste in the address GymSync shows, tick Web API, then copy the app's **Client ID** back into GymSync.
-> 3. Tap **Use my app & connect Spotify**, then do the short tests 2–5 on the same screen.
-> 4. At the gym: open GymSync, tap **Start**, keep Safari open.
+Days are counted in UTC. You (with the app password) are never limited. Invited friends count towards the limits too. Over a limit, GymSync stops and says "works again tomorrow" instead of calling ACRCloud. If the database can't be reached, it also refuses rather than risk a bill. To turn the limits off, remove the `DB` binding and redeploy.
 
 ---
 
@@ -217,10 +206,6 @@ Each part has its own test button on the **Setup** screen. Go in order: each ste
 | "Wrong app password" | Re-type it in Setup → Owner only (it's case-sensitive). |
 | "Spotify hasn't approved this account for this GymSync yet" | The owner adds that Spotify account's email under User Management (section F), then the person taps Connect Spotify again. |
 | "You've used today's … listens" / "GymSync has reached its limit for today" | Daily limits (section G). It works again after midnight UTC. The owner can raise `DAILY_LIMIT_PER_PERSON` / `DAILY_LIMIT_TOTAL`. |
-| "This GymSync doesn't accept personal Spotify apps yet" | The owner hasn't added the `DB` database (section G). |
-| "That doesn't look like a Client ID" | Copy the **Client ID** from your Spotify app's Settings, not the Client secret. |
-| Spotify page says "INVALID_CLIENT: Invalid redirect URI" (own app) | In your Spotify app's Settings, the Redirect URI must be exactly the address GymSync shows in Setup, including the `/` at the end. |
-| "Spotify refused (…)" after using your own app | Tick **Web API** in your Spotify app, and log in with the Premium account that created the app. |
 | "Your GymSync login has expired" | Setup → 1 → Disconnect, then Connect Spotify. Happens after 180 days or when `APP_PASSWORD` changes. |
 | "ACRCloud rejected the signature / Access Key" | Re-copy `ACR_ACCESS_SECRET` / `ACR_ACCESS_KEY`; check `ACR_HOST` is from the same project; redeploy. |
 | "Usage limit is reached" | ACRCloud trial or quota is over. Add billing, or add an `AUDD_API_TOKEN` as backup. |
@@ -251,7 +236,7 @@ gymsync/
 │       └── settings.js      settings stored on the phone
 ├── functions/api/           ← Cloudflare Pages Functions (server side)
 │   ├── identify.js          POST /api/identify  (needs a GymSync login or the app password)
-│   ├── login.js             POST /api/login     (finishes the Spotify login with the owner's or the person's own app, hands out a GymSync login)
+│   ├── login.js             POST /api/login     (finishes the Spotify login, hands out a GymSync login)
 │   ├── status.js            POST /api/status    (setup check)
 │   └── config.js            GET  /api/config    (public Spotify Client ID)
 ├── lib/

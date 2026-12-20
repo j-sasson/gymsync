@@ -94,7 +94,7 @@ export async function beginLogin() {
   const verifier = randomString(64);
   const state = randomString(16);
   const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
-  localStorage.setItem(PKCE_KEY, JSON.stringify({ verifier, state, clientId }));
+  localStorage.setItem(PKCE_KEY, JSON.stringify({ verifier, state }));
   const params = new URLSearchParams({
     response_type: 'code',
     client_id: clientId,
@@ -129,7 +129,6 @@ function storeTokenResponse(data, previous) {
     scope: data.scope || previous?.scope || '',
     session: data.session || previous?.session || '', // GymSync login from /api/login
     user: data.user || previous?.user || null,
-    clientId: data.clientId || previous?.clientId || '', // the Spotify app this login belongs to
   };
   saveTokens(t);
   return t;
@@ -168,12 +167,12 @@ export async function handleRedirect() {
     const res = await fetch('/api/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code, codeVerifier: pkce.verifier, redirectUri: redirectUri(), clientId: pkce.clientId || clientId || '' }),
+      body: JSON.stringify({ code, codeVerifier: pkce.verifier, redirectUri: redirectUri() }),
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data?.access_token) return { handled: true, ok: false, error: data?.error || `Login failed (HTTP ${res.status}).` };
-    storeTokenResponse({ ...data, clientId: pkce.clientId || clientId || '' }, null);
-    return { handled: true, ok: true, ownApp: Boolean(data.ownApp) };
+    storeTokenResponse(data, null);
+    return { handled: true, ok: true };
   } catch {
     return { handled: true, ok: false, error: 'Could not reach the GymSync server to finish the login.' };
   }
@@ -186,8 +185,7 @@ async function refresh() {
       const t = loadTokens();
       if (!t?.refreshToken) throw new SpotifyError('Not connected to Spotify. Open Setup and tap "Connect Spotify".', { status: 401, reason: 'NOT_LOGGED_IN' });
       try {
-        // A login must be refreshed with the Spotify app it was made with (the person's own app, or the owner's).
-        const data = await tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refreshToken, client_id: t.clientId || clientId });
+        const data = await tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refreshToken, client_id: clientId });
         return storeTokenResponse(data, t);
       } catch (e) {
         if (e.status === 400 || e.status === 401) {

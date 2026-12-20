@@ -131,12 +131,6 @@ code { font: 14px ui-monospace, SFMono-Regular, Menlo, monospace; background: va
 .step { background: var(--card); border-radius: var(--radius); padding: 16px 16px 18px; margin-bottom: 14px; }
 .step h3 { margin: 0 0 6px; font-size: 18px; display: flex; align-items: center; gap: 10px; }
 .step p { margin: 0 0 12px; color: #c9d1db; font-size: 15px; }
-.own-app { margin-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 12px; }
-.own-app summary { font-size: 15px; font-weight: 600; color: var(--muted); cursor: pointer; }
-.own-app[open] summary { margin-bottom: 10px; }
-.own-steps { margin: 0 0 12px; padding-left: 20px; color: #c9d1db; font-size: 15px; }
-.own-steps li { margin-bottom: 8px; }
-.own-steps a { color: inherit; }
 .step.owner summary { font-size: 16px; font-weight: 600; color: var(--muted); cursor: pointer; }
 .step.owner[open] summary { margin-bottom: 12px; }
 .num {

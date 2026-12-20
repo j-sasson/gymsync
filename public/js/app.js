@@ -111,7 +111,7 @@ async function loadConfig() {
   } catch {
     /* shown in Setup (owner box) */
   }
-  applyClientId();
+  spotify.setClientId(serverConfig.spotifyClientId);
   spotify.setMarket(spotify.guessMarket({ serverCountry: serverConfig.country, languages: navigator.languages || [navigator.language] }));
 }
 
@@ -126,11 +126,6 @@ function authHeaders() {
 }
 function hasAccess() {
   return Boolean(settings.password || spotify.getSession());
-}
-
-// Log in with the person's own Spotify app when they set one, else with the owner's.
-function applyClientId() {
-  spotify.setClientId(settings.ownClientId || serverConfig.spotifyClientId);
 }
 
 async function identifyClip(clip, outerSignal) {
@@ -803,46 +798,7 @@ function openSetup() {
   window.scrollTo(0, 0);
   $('pwInput').value = settings.password;
   $('redirectUri').textContent = spotify.redirectUri();
-  $('ownRedirectUri').textContent = spotify.redirectUri();
   renderSettings();
-  renderOwnApp();
-  refreshSpotifyStatus();
-}
-
-// "Use your own Spotify app": shown when the owner allows it (daily limits on), or when in use.
-function renderOwnApp() {
-  const using = Boolean(settings.ownClientId);
-  $('ownApp').hidden = !serverConfig.ownApps && !using;
-  if (using) $('ownApp').open = true;
-  $('ownClientId').value = settings.ownClientId;
-  $('ownClear').hidden = !using;
-  $('ownSave').textContent = using ? 'Save & connect Spotify again' : 'Use my app & connect Spotify';
-  if (using) result('rOwn', [['ok', `✓ Using your own Spotify app (Client ID …${settings.ownClientId.slice(-4)})`]]);
-}
-
-async function useOwnApp() {
-  const id = $('ownClientId').value.trim().replace(/\s+/g, '');
-  if (!/^[0-9a-f]{32}$/i.test(id)) {
-    result('rOwn', [['bad', '✗ That doesn’t look like a Client ID. It’s 32 letters and numbers, in your Spotify app’s Settings (not the Client secret).']]);
-    return;
-  }
-  settings = saveSettings({ ...settings, ownClientId: id });
-  applyClientId();
-  spotify.logout(); // a login belongs to one Spotify app
-  result('rOwn', [['', 'Opening Spotify…']]);
-  try {
-    await spotify.beginLogin();
-  } catch (e) {
-    result('rOwn', [['bad', `✗ ${e.message}`]]);
-  }
-}
-
-function stopUsingOwnApp() {
-  settings = saveSettings({ ...settings, ownClientId: '' });
-  applyClientId();
-  spotify.logout();
-  result('rOwn', [['', 'Back to the normal login. Tap Connect Spotify if you were invited.']]);
-  renderOwnApp();
   refreshSpotifyStatus();
 }
 
@@ -916,7 +872,7 @@ async function checkServer() {
 }
 
 function usageLine(u) {
-  if (!u?.limits) return ['', 'Daily limits are off, so only people you invite can join. To let anyone join with their own Spotify app, add the database (README, section G).'];
+  if (!u?.limits) return ['', 'Daily limits are off. To cap your recognition bill, add the database (README, section G).'];
   if (u.error) return ['warn', `⚠ Daily limits are on, but the count can’t be read (${u.error}).`];
   if ('everyoneToday' in u) return ['ok', `✓ Daily limits on: ${u.perPerson} listens per person, ${u.total} in total. Used today by everyone: ${u.everyoneToday}. (You’re never limited.)`];
   return ['', `Today: ${u.youToday} of your ${u.perPerson} listens used.`];
@@ -1016,7 +972,7 @@ async function refreshSpotifyStatus() {
   const loggedIn = spotify.isLoggedIn();
   $('spLogin').hidden = loggedIn;
   $('spLogout').hidden = !loggedIn;
-  if (!serverConfig.spotifyClientId && !settings.ownClientId) {
+  if (!serverConfig.spotifyClientId) {
     result('r4', [['warn', '⚠ The server has no SPOTIFY_CLIENT_ID yet (Cloudflare → Variables and Secrets).']]);
     return;
   }
@@ -1137,17 +1093,6 @@ function bindUI() {
     result('r4', [['', 'Disconnected.']]);
     refreshSpotifyStatus();
   });
-  $('ownSave').addEventListener('click', useOwnApp);
-  $('ownClear').addEventListener('click', stopUsingOwnApp);
-  $('copyOwnRedirect').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(spotify.redirectUri());
-      $('copyOwnRedirect').textContent = 'Copied';
-      setTimeout(() => ($('copyOwnRedirect').textContent = 'Copy'), 1500);
-    } catch {
-      /* the address is visible on screen */
-    }
-  });
   $('copyRedirect').addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(spotify.redirectUri());
@@ -1186,8 +1131,8 @@ async function init() {
   const login = await spotify.handleRedirect();
   if (login.handled) {
     openSetup();
-    if (login.ok) log(login.ownApp ? 'Connected to Spotify with your own Spotify app.' : 'Connected to Spotify.', 'ok');
-    else result(settings.ownClientId ? 'rOwn' : 'r4', [['bad', `✗ ${login.error}`]]);
+    if (login.ok) log('Connected to Spotify.', 'ok');
+    else result('r4', [['bad', `✗ ${login.error}`]]);
     return;
   }
   if (!window.isSecureContext) {
